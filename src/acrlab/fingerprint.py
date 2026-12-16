@@ -175,24 +175,32 @@ class FingerprintIndex:
                 )
         return len(h)
 
+    def _merge_pending(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Merge pending tracks into the sorted arrays. Caller holds the lock."""
+        if self._pending:
+            new_hash, new_tid, new_frame = (np.concatenate(c) for c in zip(*self._pending))
+            order = np.argsort(new_hash, kind="stable")
+            new_hash, new_tid, new_frame = new_hash[order], new_tid[order], new_frame[order]
+            hash_, tid, frame = self._arrays
+            # Insert after any equal hashes, so postings for one hash stay
+            # in the order their tracks were added.
+            at = np.searchsorted(hash_, new_hash, side="right")
+            self._arrays = (
+                np.insert(hash_, at, new_hash),
+                np.insert(tid, at, new_tid),
+                np.insert(frame, at, new_frame),
+            )
+            self._pending = []
+        return self._arrays
+
     def _snapshot(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Merge any pending tracks and return the (hash, track, frame) arrays."""
+        """Merge any pending tracks and return the (hash, track, frame) arrays.
+
+        Track names are not part of the snapshot. A query can read them
+        afterwards because every track id in the arrays was already named
+        when the snapshot was taken and names are only ever appended."""
         with self._lock:
-            if self._pending:
-                new_hash, new_tid, new_frame = (np.concatenate(c) for c in zip(*self._pending))
-                order = np.argsort(new_hash, kind="stable")
-                new_hash, new_tid, new_frame = new_hash[order], new_tid[order], new_frame[order]
-                hash_, tid, frame = self._arrays
-                # Insert after any equal hashes, so postings for one hash stay
-                # in the order their tracks were added.
-                at = np.searchsorted(hash_, new_hash, side="right")
-                self._arrays = (
-                    np.insert(hash_, at, new_hash),
-                    np.insert(tid, at, new_tid),
-                    np.insert(frame, at, new_frame),
-                )
-                self._pending = []
-            return self._arrays
+            return self._merge_pending()
 
     def query(self, audio: Audio, top_k: int = 5) -> list[Match]:
         h, t = self.fp.hashes(audio)
@@ -241,10 +249,14 @@ class FingerprintIndex:
         """Write the index to one .npz file so a catalog is hashed once.
         Returns the path written, which gains '.npz' if it lacked it."""
         path = self._npz_path(path)
-        hash_, tid, frame = self._snapshot()
+        # Arrays and names are taken under one lock: a track added in between
+        # would otherwise be saved by name with none of its hashes.
+        with self._lock:
+            hash_, tid, frame = self._merge_pending()
+            tracks = list(self._tracks)
         np.savez_compressed(
             path, hash=hash_, tid=tid, frame=frame,
-            tracks=np.array(self._tracks, dtype=str),
+            tracks=np.array(tracks, dtype=str),
             params=json.dumps(self.fp.params()),
         )
         return path

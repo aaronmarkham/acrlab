@@ -183,3 +183,45 @@ def test_empty_index_round_trips(tmp_path):
     FingerprintIndex().save(tmp_path / "empty")
     loaded = FingerprintIndex.load(tmp_path / "empty")
     assert len(loaded) == 0 and loaded.query(make_track(1, duration_s=5)) == []
+
+
+def test_save_reads_track_names_under_the_lock(tmp_path):
+    """Names and arrays must come from one locked moment, or an add landing
+    in between is saved by name with none of its hashes."""
+    index = FingerprintIndex()
+    index.add("a", make_track(1, duration_s=8))
+    lock = index._lock
+
+    class Guarded(list):
+        reads_while_unlocked = 0
+
+        def __iter__(self):
+            type(self).reads_while_unlocked += not lock.locked()
+            return super().__iter__()
+
+    index._tracks = Guarded(index._tracks)
+    index.save(tmp_path / "guarded")
+    assert Guarded.reads_while_unlocked == 0
+
+
+def test_saves_during_concurrent_adds_are_self_consistent(tmp_path):
+    tracks = [make_track(i, duration_s=6) for i in range(12)]
+    index = FingerprintIndex()
+    index.add("t0", tracks[0])
+    saved = []
+
+    def writer():
+        for i, audio in enumerate(tracks[1:], start=1):
+            index.add(f"t{i}", audio)
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    while thread.is_alive():
+        saved.append(index.save(tmp_path / f"snap{len(saved)}"))
+    thread.join()
+    saved.append(index.save(tmp_path / "final"))
+    for path in saved:
+        loaded = FingerprintIndex.load(path)
+        tids_with_hashes = set(np.unique(loaded._arrays[1]).tolist())
+        assert tids_with_hashes == set(range(len(loaded)))  # every named track has hashes
+    assert len(FingerprintIndex.load(saved[-1])) == 12

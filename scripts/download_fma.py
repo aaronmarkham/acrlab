@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import os
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -46,54 +48,64 @@ def sha1(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download(archive: Archive, destination: Path) -> None:
+def download(archive: Archive, destination: Path, retries: int = 10) -> None:
     if destination.is_file() and sha1(destination) == archive.sha1:
         print(f"Verified existing {destination}")
         return
 
-    existing = destination.stat().st_size if destination.exists() else 0
-    headers = {"User-Agent": "acrlab/0.1 FMA dataset downloader"}
-    if existing:
-        headers["Range"] = f"bytes={existing}-"
-        print(f"Resuming {archive.name} at {existing / 1024**3:.2f} GiB")
-    else:
-        print(f"Downloading {archive.name}")
+    retryable = (OSError, TimeoutError, urllib.error.URLError, http.client.IncompleteRead)
+    for attempt in range(1, retries + 1):
+        existing = destination.stat().st_size if destination.exists() else 0
+        headers = {"User-Agent": "acrlab/0.1 FMA dataset downloader"}
+        if existing:
+            headers["Range"] = f"bytes={existing}-"
+            print(f"Resuming {archive.name} at {existing / 1024**3:.2f} GiB")
+        else:
+            print(f"Downloading {archive.name}")
 
-    request = urllib.request.Request(archive.url, headers=headers)
-    try:
-        response = urllib.request.urlopen(request, timeout=120)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 416 and destination.is_file() and sha1(destination) == archive.sha1:
-            print(f"Verified existing {destination}")
-            return
-        raise
+        request = urllib.request.Request(archive.url, headers=headers)
+        try:
+            response = urllib.request.urlopen(request, timeout=120)
+            content_range = response.headers.get("Content-Range", "")
+            append = (
+                existing > 0
+                and response.status == 206
+                and content_range.startswith(f"bytes {existing}-")
+            )
+            if existing and not append:
+                print("Server did not honor the range request; restarting the archive")
+            mode = "ab" if append else "wb"
+            downloaded = existing if append else 0
+            next_report = downloaded + 256 * 1024 * 1024
+            with response, destination.open(mode) as output:
+                while chunk := response.read(1024 * 1024):
+                    output.write(chunk)
+                    downloaded += len(chunk)
+                    if downloaded >= next_report:
+                        print(f"  {downloaded / 1024**3:.2f} GiB", flush=True)
+                        next_report += 256 * 1024 * 1024
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416 and destination.is_file() and sha1(destination) == archive.sha1:
+                print(f"Verified existing {destination}")
+                return
+            error: Exception = exc
+        except retryable as exc:
+            error = exc
+        else:
+            actual = sha1(destination)
+            if actual == archive.sha1:
+                print(f"Verified {destination}")
+                return
+            raise RuntimeError(
+                f"checksum failed for {destination}: expected {archive.sha1}, got {actual}. "
+                "Keep the file to inspect; remove it to restart from zero."
+            )
 
-    content_range = response.headers.get("Content-Range", "")
-    append = (
-        existing > 0
-        and response.status == 206
-        and content_range.startswith(f"bytes {existing}-")
-    )
-    if existing and not append:
-        print("Server did not honor the range request; restarting the archive")
-    mode = "ab" if append else "wb"
-    downloaded = existing if append else 0
-    next_report = downloaded + 256 * 1024 * 1024
-    with response, destination.open(mode) as output:
-        while chunk := response.read(1024 * 1024):
-            output.write(chunk)
-            downloaded += len(chunk)
-            if downloaded >= next_report:
-                print(f"  {downloaded / 1024**3:.2f} GiB", flush=True)
-                next_report += 256 * 1024 * 1024
-
-    actual = sha1(destination)
-    if actual != archive.sha1:
-        raise RuntimeError(
-            f"checksum failed for {destination}: expected {archive.sha1}, got {actual}. "
-            "Keep the file to inspect or resume; remove it to restart from zero."
-        )
-    print(f"Verified {destination}")
+        if attempt == retries:
+            raise RuntimeError(f"download failed after {retries} attempts: {error}") from error
+        delay = min(5 * attempt, 60)
+        print(f"Download interrupted ({error}); retrying in {delay}s", file=sys.stderr)
+        time.sleep(delay)
 
 
 def extract(archive: Path, root: Path) -> None:

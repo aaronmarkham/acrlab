@@ -338,6 +338,7 @@ def _bench(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if candidate is None:
         parser.error("bench needs --chain or --recipe")
     name, chain = candidate
+    _warn_limits(chain, BENCH_SR)
     detectors = select_detectors(args.detectors)
 
     if args.set:

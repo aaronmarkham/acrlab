@@ -226,25 +226,42 @@ Install only the model family you need. Model weights download on first use.
 
 ```bash
 pip install -e ".[watermark]"  # AudioSeal 0.2.x
-pip install -e ".[synthetic]"  # pinned SONICS source revision
+pip install -e ".[synthetic]"  # pinned SONICS and matched PyTorch family
 pip install -e ".[voice]"      # SpeechBrain 1.1.x ECAPA
 ```
 
-Recorded CPU smoke runs on real audio produced the expected separation at the
-default 0.5 thresholds:
+To repeat all three live checks, including model and sample downloads:
+
+```bash
+pip install -e ".[watermark,synthetic,voice,adapter-verify]"
+python scripts/verify_adapters.py
+```
+
+On ARM machines, AudioSeal's bundled `moshi` modules can trigger a native
+`torch.compile` build. If the compiler fails, run with
+`TORCHDYNAMO_DISABLE=1`; the verification script sets this automatically on
+ARM.
+
+Recorded CPU smoke runs used Python 3.12, AudioSeal 0.2.1, SONICS `9156ffa`,
+SpeechBrain 1.1.2, Torch 2.11.x, Torchaudio 2.11.x, and Torchvision 0.26.x.
+They produced the expected score direction:
 
 | adapter | negative/control score | positive/match score |
 |---|---:|---:|
-| AudioSeal | clean audio: 0.000 | generated watermark: 1.000 |
-| SONICS gamma-5s | real music: 0.017 | Suno: 0.984; Udio: 0.894 |
+| AudioSeal | clean audio: 0.012 | generated watermark: 0.998 |
+| SONICS gamma-5s | real music: 0.016 | Suno: 0.991; Udio: 0.941 |
 | ECAPA | different speaker: -0.005 | same speaker: 0.532 |
+
+ECAPA intentionally has no default decision threshold. The 0.532 value is an
+example cosine score, not a calibrated operating point; pass a threshold only
+after measuring genuine and impostor scores for the target recording domain.
 
 Each adapter was also passed through `evaluate_detector` with the complete
 degradation suite. Cells show `EER / recall @ 1% FPR`. This is a two-positive,
 two-negative integration smoke test, not a benchmark; it checks API behavior,
 score direction, and degradation plumbing before running larger datasets.
 
-| degradation | AudioSeal | SONICS | ECAPA |
+| degradation | AudioSeal (n=2+2) | SONICS (n=2+2) | ECAPA (n=2+2) |
 |---|---:|---:|---:|
 | clean | 0.00 / 1.00 | 0.00 / 1.00 | 0.00 / 1.00 |
 | noise 10 dB | 0.00 / 1.00 | 0.50 / 0.50 | 0.00 / 1.00 |
@@ -253,20 +270,23 @@ score direction, and degradation plumbing before running larger datasets.
 | hard clipping, 30% peak | 0.00 / 1.00 | 0.00 / 1.00 | 0.00 / 1.00 |
 | MP3 32 kbps | 0.00 / 1.00 | 0.00 / 1.00 | 0.00 / 1.00 |
 | Opus 16 kbps | 0.00 / 1.00 | 0.00 / 1.00 | 0.00 / 1.00 |
-| speed +2% | 0.50 / 0.00 | 0.00 / 1.00 | 0.00 / 1.00 |
-| speed +5% | 1.00 / 0.00 | 0.50 / 0.50 | 0.00 / 1.00 |
+| speed +2% | 0.50 / 0.50 | 0.00 / 1.00 | 0.00 / 1.00 |
+| speed +5% | 0.50 / 0.50 | 0.00 / 1.00 | 0.00 / 1.00 |
 | speed +10% | 0.50 / 0.00 | 0.00 / 1.00 | 0.00 / 1.00 |
 | tempo +5% | 0.00 / 1.00 | 0.00 / 1.00 | 0.00 / 1.00 |
 | tempo +10% | 0.00 / 1.00 | 0.00 / 1.00 | 0.00 / 1.00 |
-| pitch +0.5 semitone | 0.25 / 0.50 | 0.00 / 1.00 | 0.00 / 1.00 |
+| pitch +0.5 semitone | 0.00 / 1.00 | 0.00 / 1.00 | 0.00 / 1.00 |
 | pitch +1 semitone | 1.00 / 0.00 | 0.50 / 0.00 | 0.00 / 1.00 |
 
 `WatermarkStage` consumes 16 kHz mono audio as batch × channel × samples and
 returns AudioSeal's fraction of positively detected frames. The message bits
 are meaningful only when the watermark is detected. `SyntheticSongStage`
-derives its sample rate and clip length from the checkpoint configuration and
-applies sigmoid to the model's `BCEWithLogitsLoss` logits. `VoiceMatchStage`
-returns cosine similarity to each enrolled, L2-normalized ECAPA embedding.
+derives its sample rate and clip length from the checkpoint configuration,
+applies sigmoid to the model's `BCEWithLogitsLoss` logits, and uses
+`WindowedDetector` to pull the final window back to the audio end and skip
+silence. `VoiceMatchStage` returns cosine similarity to each enrolled,
+L2-normalized ECAPA embedding and flags nothing until the caller supplies a
+domain-calibrated threshold.
 
 ## Catalog scale
 

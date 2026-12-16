@@ -8,6 +8,7 @@ import numpy as np
 from .audio import resample
 from .fingerprint import Matcher
 from .types import Audio, Finding
+from .windowed import WindowedDetector
 
 
 class FingerprintStage:
@@ -106,10 +107,11 @@ class SyntheticSongStage:
     """Detect end-to-end synthetic songs with SONICS SpecTTTra.
 
     The official checkpoint emits one logit per clip because it is trained
-    with ``BCEWithLogitsLoss``. This stage applies sigmoid and averages the
-    clip probabilities. The checkpoint configuration supplies the sample rate
-    and clip length, so both 5-second and 120-second models use their expected
-    input shape. Install with ``pip install acrlab[synthetic]``.
+    with ``BCEWithLogitsLoss``. This stage applies sigmoid, skips silent
+    windows, and aggregates track scores through ``WindowedDetector``. The
+    checkpoint supplies the sample rate and clip length, so both 5-second and
+    120-second models use their expected input shape. Install with
+    ``pip install acrlab[synthetic]``.
     """
 
     name = "synthetic_song"
@@ -121,6 +123,11 @@ class SyntheticSongStage:
         threshold: float = 0.5,
         *,
         classifier: Any | None = None,
+        hop_s: float | None = None,
+        aggregate: str = "mean",
+        top_frac: float = 0.2,
+        min_rms_db: float | None = -50.0,
+        batch_size: int = 8,
     ):
         if classifier is None:
             from sonics import HFAudioClassifier
@@ -138,32 +145,53 @@ class SyntheticSongStage:
         self.clip_s = self.clip_samples / self.sample_rate
         self.model_name = model
         self.threshold = threshold
+        self.detector = WindowedDetector(
+            self._score_clips,
+            sr=self.sample_rate,
+            win_s=self.clip_s,
+            hop_s=hop_s,
+            aggregate=aggregate,
+            top_frac=top_frac,
+            min_rms_db=min_rms_db,
+            batch_size=batch_size,
+        )
 
-    def run(self, audio: Audio) -> list[Finding]:
+    def _score_clips(self, windows: np.ndarray, sample_rate: int) -> np.ndarray:
         import torch
 
-        waveform = _tensor(audio, self.sample_rate)
-        starts = range(0, max(len(waveform), 1), self.clip_samples)
-        chunks = [waveform[start : start + self.clip_samples] for start in starts]
-        chunks = [
-            torch.nn.functional.pad(chunk, (0, self.clip_samples - len(chunk)))
-            for chunk in chunks
-        ]
+        if sample_rate != self.sample_rate or windows.shape[1] != self.clip_samples:
+            raise ValueError(
+                f"SONICS needs {self.clip_samples} samples at {self.sample_rate} Hz, "
+                f"got {windows.shape[1]} at {sample_rate} Hz"
+            )
         with torch.inference_mode():
-            logits = self.model(torch.stack(chunks)).reshape(len(chunks), -1)[:, 0]
-            probabilities = torch.sigmoid(logits)
-        score = float(probabilities.mean().item())
+            logits = self.model(torch.from_numpy(windows)).reshape(len(windows), -1)
+            if logits.shape[1] != 1:
+                raise ValueError(f"expected one SONICS logit per clip, got {tuple(logits.shape)}")
+            return torch.sigmoid(logits[:, 0]).detach().cpu().numpy()
+
+    def run(self, audio: Audio) -> list[Finding]:
+        result = self.detector.score(audio, window_threshold=self.threshold)
+        flagged = bool(np.isfinite(result.score) and result.score >= self.threshold)
         return [
             Finding(
                 self.name,
                 "ai_generated",
-                score,
-                score >= self.threshold,
+                result.score,
+                flagged,
                 {
+                    "aggregate": self.detector.aggregate,
                     "clip_s": self.clip_s,
-                    "logits": logits.detach().cpu().tolist(),
                     "model": self.model_name,
-                    "per_chunk": probabilities.detach().cpu().tolist(),
+                    "n_skipped_silent": result.n_skipped,
+                    "n_windows": result.n_windows,
+                    "per_chunk": result.window_scores.tolist(),
+                    "spans": [
+                        (span.start_s, span.end_s, span.score) for span in result.spans
+                    ]
+                    if flagged
+                    else [],
+                    "window_starts_s": result.window_starts_s.tolist(),
                 },
             )
         ]
@@ -174,14 +202,16 @@ class VoiceMatchStage:
 
     This answers "whose voice is this", not "is it synthetic". Run it on a
     separated vocal stem; a full music mix can mostly embed the backing track.
-    Install with ``pip install acrlab[voice]``.
+    Cosine thresholds depend on the recording domain and must be calibrated
+    with the evaluation harness. With no threshold, scores are returned but
+    nothing is flagged. Install with ``pip install acrlab[voice]``.
     """
 
     name = "voice_match"
 
     def __init__(
         self,
-        threshold: float = 0.5,
+        threshold: float | None = None,
         source: str = "speechbrain/spkrec-ecapa-voxceleb",
         *,
         encoder: Any | None = None,
@@ -211,13 +241,18 @@ class VoiceMatchStage:
         findings = []
         for artist, reference in self.references.items():
             score = float(query @ reference)
+            flagged = self.threshold is not None and score >= self.threshold
             findings.append(
                 Finding(
                     self.name,
                     artist,
                     score,
-                    score >= self.threshold,
-                    {"model": self.source},
+                    flagged,
+                    {
+                        "calibrated": self.threshold is not None,
+                        "model": self.source,
+                        "threshold": self.threshold,
+                    },
                 )
             )
         return findings

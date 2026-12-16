@@ -39,26 +39,37 @@ def test_watermark_stage_uses_audioseal_shape_and_flattens_message():
 class FakeSongClassifier:
     config = SimpleNamespace(audio=SimpleNamespace(sample_rate=8, max_len=8))
 
+    def __init__(self):
+        self.chunks = None
+
     def eval(self):
         return self
 
     def __call__(self, chunks):
-        assert chunks.shape == (3, 8)
-        assert torch.count_nonzero(chunks[-1, 1:]) == 0
-        return torch.tensor([[-2.0], [0.0], [2.0]])
+        self.chunks = chunks.clone()
+        return torch.linspace(-2.0, 2.0, len(chunks))[:, None]
 
 
-def test_synthetic_song_stage_uses_config_and_scores_all_chunks():
-    stage = SyntheticSongStage(classifier=FakeSongClassifier(), threshold=0.5)
+def test_synthetic_song_stage_uses_windowed_detector_without_padding_silence():
+    classifier = FakeSongClassifier()
+    stage = SyntheticSongStage(classifier=classifier, threshold=0.49)
     audio = Audio(np.arange(17, dtype=np.float32), 8)
 
     finding = stage.run(audio)[0]
 
     assert stage.clip_s == 1.0
+    assert classifier.chunks.shape == (4, 8)
+    assert classifier.chunks[-1].tolist() == list(range(9, 17))
     assert finding.score == pytest.approx(0.5)
     assert finding.flagged
-    assert finding.detail["logits"] == [-2.0, 0.0, 2.0]
-    assert len(finding.detail["per_chunk"]) == 3
+    assert len(finding.detail["per_chunk"]) == 4
+    assert finding.detail["window_starts_s"] == [0.0, 0.5, 1.0, 1.125]
+
+    silent = stage.run(Audio(np.zeros(16, dtype=np.float32), 8))[0]
+    assert np.isnan(silent.score)
+    assert not silent.flagged
+    assert silent.detail["n_windows"] == 0
+    assert silent.detail["n_skipped_silent"] == 3
 
 
 class FakeVoiceEncoder:
@@ -83,3 +94,10 @@ def test_voice_match_stage_enrolls_and_compares_normalized_embeddings():
     assert same.flagged
     assert different.score == pytest.approx(0.0, abs=1e-6)
     assert not different.flagged
+
+    uncalibrated = VoiceMatchStage(encoder=FakeVoiceEncoder())
+    uncalibrated.enroll("speaker-a", enrolled)
+    score_only = uncalibrated.run(enrolled)[0]
+    assert score_only.score == pytest.approx(1.0)
+    assert not score_only.flagged
+    assert not score_only.detail["calibrated"]

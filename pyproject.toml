@@ -13,6 +13,7 @@ dependencies = ["numpy>=1.24", "scipy>=1.10", "soundfile>=0.12"]
 watermark = ["audioseal", "torch"]
 synthetic = ["torch", "sonics @ git+https://github.com/awsaf49/sonics.git"]
 voice = ["speechbrain", "torch"]
+spoof = ["onnxruntime"]
 dev = ["pytest"]
 
 [project.scripts]

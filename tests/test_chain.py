@@ -11,6 +11,7 @@ from acrlab.chain import (
     STEPS,
     Chain,
     ChainError,
+    ChainWarning,
     Recipe,
     describe_steps,
     list_recipes,
@@ -53,6 +54,9 @@ def test_parse_canonicalises_and_round_trips():
     ("tempo=nan", "out of range"),
     ("mp3=64", "expected a bitrate such as 64k"),
     ("mp3=fast", "expected a bitrate"),
+    ("mp3=0k", "out of range, 8k to 320k"),
+    ("mp3=999k", "out of range, 8k to 320k"),
+    ("opus=5k", "out of range, 6k to 510k"),
 ])
 def test_parse_errors_name_the_problem(text, message):
     with pytest.raises(ChainError, match=message):
@@ -104,9 +108,12 @@ def test_length_preserving_steps_keep_the_length(track):
 
 def test_filters_adapt_to_the_sample_rate(track):
     """One recipe has to work on audio decoded at 8 kHz and at 16 kHz."""
-    np.testing.assert_array_equal(parse_chain("lowpass=6000")(track).samples, track.samples)
-    np.testing.assert_array_equal(parse_chain("bandlimit=16000")(track).samples, track.samples)
-    assert np.isfinite(parse_chain("highpass=8000")(track).samples).all()
+    with pytest.warns(ChainWarning):
+        np.testing.assert_array_equal(parse_chain("lowpass=6000")(track).samples, track.samples)
+    with pytest.warns(ChainWarning):
+        np.testing.assert_array_equal(parse_chain("bandlimit=16000")(track).samples, track.samples)
+    with pytest.warns(ChainWarning):
+        assert np.isfinite(parse_chain("highpass=8000")(track).samples).all()
     wide = Audio(np.random.default_rng(0).normal(0, 0.1, 32000).astype(np.float32), 16000)
     assert not np.array_equal(parse_chain("lowpass=6000")(wide).samples, wide.samples)
 
@@ -127,6 +134,32 @@ def test_filters_do_what_they_say():
         assert level(out, kept) > 0.7 * level(mix, kept), text
         assert level(out, removed) < 0.05 * level(mix, removed), text
     assert parse_chain("gain=-6")(mix).samples.std() == pytest.approx(mix.samples.std() * 10 ** (-6 / 20), rel=1e-4)
+
+
+def test_limited_steps_are_reported_not_silent(track):
+    """A step that does nothing at the audio's rate must say so: otherwise a
+    row identical to clean reads as 'robust to a 6 kHz low-pass'."""
+    chain = parse_chain("lowpass=6000,bandlimit=11025")
+    assert chain.limits(8000) == ["lowpass=6000 has no effect at 8000 Hz",
+                                  "bandlimit=11025 has no effect at 8000 Hz"]
+    assert chain.is_noop(8000) and chain.limits(32000) == [] and not chain.is_noop(32000)
+    mixed = parse_chain("pitch=1,lowpass=6000,highpass=5000")
+    assert mixed.limits(8000) == ["lowpass=6000 has no effect at 8000 Hz",
+                                  "highpass=5000 is clamped to 3600 Hz at 8000 Hz"]
+    assert not mixed.is_noop(8000)                        # pitch still runs
+    assert parse_chain("lowpass=4000").limits(8000) != []  # at Nyquist exactly: nothing left to remove
+    assert parse_chain("lowpass=3999").limits(8000) == []
+    assert parse_chain("bandlimit=8000").limits(8000) != []
+    assert parse_chain("pitch=1,mp3=64k").limits(8000) == []
+
+    with pytest.warns(ChainWarning, match="has no effect at 8000 Hz") as caught:
+        chain(track)
+    assert len(caught) == 2
+    import warnings as std_warnings
+    with std_warnings.catch_warnings():
+        std_warnings.simplefilter("error")                 # second call at the same rate is quiet
+        chain(track)
+        parse_chain("pitch=1")(track)
 
 
 def test_reverb_adds_a_tail_without_clipping():
@@ -262,7 +295,37 @@ def test_report_is_called_as_before_without_a_candidate(monkeypatch):
     cli.main(["demo", "--tracks", "1"])
     cli.main(["demo", "--tracks", "1", "--chain", "pitch=1"])
     assert calls[0] == (5, {})
-    assert list(calls[1][1]) == ["suite"] and list(calls[1][1]["suite"]) == ["clean", "pitch=1"]
+    assert list(calls[1][1]) == ["candidate"]
+    name, chain = calls[1][1]["candidate"]
+    assert name == "pitch=1" and str(chain) == "pitch=1"
+
+
+def test_cli_labels_and_warns_about_limited_steps(capsys, tmp_path):
+    """The synthetic demo audio is 8 kHz, where a 6 kHz low-pass does nothing."""
+    cli.main(["demo", "--tracks", "3", "--format", "markdown", "--chain", "lowpass=6000"])
+    out, err = capsys.readouterr()
+    assert "| lowpass=6000 (no-op at 8 kHz) |" in out
+    assert err.count("acrlab: warning: lowpass=6000 has no effect at 8000 Hz") == 1
+
+    cli.main(["demo", "--tracks", "3", "--format", "markdown",
+              "--chain", "pitch=1,bandlimit=11025,highpass=5000"])
+    out, err = capsys.readouterr()
+    assert "(bandlimit=11025, highpass=5000 limited at 8 kHz) |" in out
+    assert "bandlimit=11025 has no effect" in err and "highpass=5000 is clamped to 3600 Hz" in err
+
+    cli.main(["demo", "--tracks", "3", "--format", "markdown", "--chain", "lowpass=2000"])
+    out, err = capsys.readouterr()
+    assert "| lowpass=2000 |" in out and "warning" not in err
+
+    monkey_play = []
+    import acrlab.cli as cli_module
+    original_play = cli_module.play
+    cli_module.play = lambda path: monkey_play.append(path)
+    try:
+        cli.main(["audition", "--chain", "lowpass=6000", "--duration", "0.5", "--no-interactive"])
+    finally:
+        cli_module.play = original_play
+    assert "lowpass=6000 has no effect at 8000 Hz" in capsys.readouterr().err
 
 
 def test_audition_plays_a_chain_and_saves_it(monkeypatch, tmp_path, capsys):

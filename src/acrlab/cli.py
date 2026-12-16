@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 
 from .audio import crop, load
@@ -25,6 +26,7 @@ from .bench import (
 from .chain import (
     Chain,
     ChainError,
+    ChainWarning,
     Recipe,
     describe_steps,
     list_recipes,
@@ -99,11 +101,16 @@ def _report(
     fpr: float,
     matcher: str = "landmark",
     output_format: str = "terminal",
-    suite=None,
+    candidate: tuple[str, Chain] | None = None,
 ) -> None:
     index = MATCHERS[matcher]()
     for track_id, audio in references.items():
         index.add(track_id, audio)
+    suite = None
+    if candidate is not None:
+        name, chain = candidate
+        sample_rate = next(iter(references.values())).sr
+        suite = {"clean": identity, _candidate_label(name, chain, sample_rate): chain}
     rows = evaluate_fingerprinter(index, references, distractors, suite=suite, fpr=fpr)
     if output_format == "markdown":
         print(f"{matcher}: {len(references)} reference tracks, {len(distractors)} distractors\n")
@@ -169,14 +176,25 @@ def _candidate(args: argparse.Namespace) -> tuple[str, Chain] | None:
     return None
 
 
-def _candidate_suite(args: argparse.Namespace):
-    """With a candidate, evaluate two rows: clean and the candidate. That
-    keeps a catalog-scale run short enough to repeat while tinkering."""
-    candidate = _candidate(args)
-    if candidate is None:
-        return None
-    name, chain = candidate
-    return {"clean": identity, name: chain}
+def _warn_limits(chain: Chain, sample_rate: int) -> list[str]:
+    """Say on stderr which steps do less than they claim at this rate."""
+    messages = chain.limits(sample_rate)
+    for message in messages:
+        print(f"acrlab: warning: {message}", file=sys.stderr)
+    return messages
+
+
+def _candidate_label(name: str, chain: Chain, sample_rate: int) -> str:
+    """Row label for a candidate. A step that does nothing at this rate is
+    named in the label, so a row equal to `clean` cannot pass for a result."""
+    messages = _warn_limits(chain, sample_rate)
+    if not messages:
+        return name
+    rate = f"{sample_rate / 1000:g} kHz"
+    if chain.is_noop(sample_rate):
+        return f"{name} (no-op at {rate})"
+    affected = ", ".join(message.split(" ")[0] for message in messages)
+    return f"{name} ({affected} limited at {rate})"
 
 
 def _save_recipe_interactive(chain: Chain, directory, name: str | None = None) -> None:
@@ -234,6 +252,8 @@ def _audition(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None
         source_name = f"synthetic-{args.seed}"
 
     original = crop(audio, args.start, args.duration)
+    if chain is not None:
+        _warn_limits(chain, original.sr)
     degraded = effect(original)
     if args.save_recipe:
         if chain is None:
@@ -293,6 +313,7 @@ def _audition(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None
                 except (ChainError, RuntimeError) as exc:
                     print(exc)
                     continue
+                _warn_limits(new_chain, original.sr)
                 chain, degraded, effect_name = new_chain, new_audio, str(new_chain)
                 write_wav(degraded_path, degraded)
                 print(f"Playing {effect_name} ({degraded.duration:.2f}s)...")
@@ -519,15 +540,19 @@ def main(argv: list[str] | None = None) -> None:
     recipe.add_argument("--recipe-dir", help="recipe folder (default: ACRLAB_RECIPE_DIR or ./recipes)")
 
     args = parser.parse_args(argv)
+    # The CLI reports limited steps itself, in its own format.
+    warnings.simplefilter("ignore", ChainWarning)
     try:
-        suite = _candidate_suite(args) if args.command in {
+        chosen = _candidate(args) if args.command in {
             "demo", "eval-fp", "eval-dataset", "eval-fma"
         } else None
     except ChainError as exc:
         parser.error(str(exc))
     # Passed only when a chain or recipe was asked for, so a run without one
-    # calls _report exactly as before.
-    candidate = {"suite": suite} if suite is not None else {}
+    # calls _report exactly as before. With one, the report evaluates two
+    # rows, clean and the candidate, which keeps a catalog-scale run short
+    # enough to repeat while tinkering.
+    candidate = {"candidate": chosen} if chosen is not None else {}
     try:
         if args.command == "bench":
             try:

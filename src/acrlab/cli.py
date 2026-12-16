@@ -16,8 +16,14 @@ from .fma import FmaDataset
 from .embedding import EmbeddingIndex, spectral_embedder
 from .fingerprint import FingerprintIndex
 from .playback import PlaybackUnavailable, play, write_wav
-from .synth import make_track
+from .synth import make_cover, make_song, make_track, render
 from .types import Audio
+from .versionid import (
+    VersionIndex,
+    evaluate_versions,
+    format_version_table,
+    load_work_folders,
+)
 
 AUDIO_EXTS = {".wav", ".flac", ".ogg", ".mp3", ".opus", ".m4a", ".aac"}
 
@@ -188,6 +194,36 @@ def _audition(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None
                 print("Choose o, d, s, or q.")
 
 
+VERSION_MATCHERS = {
+    "chroma": VersionIndex,
+    "landmark": FingerprintIndex,
+    "spectral": lambda: EmbeddingIndex(spectral_embedder(), hop_s=0.125, query_stride=4),
+}
+
+
+def _versions(args) -> None:
+    """Version-ID report: synthetic covers, or a folder with one sub-folder per work."""
+    if args.folder:
+        tracks, works, unreadable = load_work_folders(args.folder, args.works)
+        for path, error in unreadable:
+            print(f"Skipping unreadable audio {path}: {error}", file=sys.stderr)
+        source = f"{args.folder}: {len(tracks)} tracks, {len(set(works))} works"
+    else:
+        tracks, works = [], []
+        for work in range(args.works or 20):
+            song = make_song(work)
+            tracks.append(render(song))
+            tracks.extend(make_cover(song, 100 * work + k) for k in range(args.versions - 1))
+            works.extend([work] * args.versions)
+        source = (f"synthetic: {len(tracks)} tracks, {len(set(works))} works "
+                  "(covers change key, tempo and instrument)")
+    names = sorted(VERSION_MATCHERS) if args.matcher == "all" else [args.matcher]
+    print(source)
+    for name in names:
+        rows = evaluate_versions(VERSION_MATCHERS[name](), tracks, works, fpr=args.fpr)
+        print(f"\n{name}\n{format_version_table(rows, args.fpr)}")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="acrlab")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -236,6 +272,22 @@ def main(argv: list[str] | None = None) -> None:
             help="output style (default: terminal)",
         )
 
+    versions = sub.add_parser(
+        "eval-versions", help="cover / version identification report"
+    )
+    versions.add_argument(
+        "folder", nargs="?",
+        help="dataset with one sub-folder per work (e.g. Covers80 covers32k); "
+             "omit for synthetic covers",
+    )
+    versions.add_argument("--works", type=int, help="limit the number of works (synthetic default: 20)")
+    versions.add_argument("--versions", type=int, default=3, help="versions per synthetic work")
+    versions.add_argument(
+        "--matcher", choices=[*sorted(VERSION_MATCHERS), "all"], default="chroma",
+        help="'all' runs the fingerprint matchers through the same test",
+    )
+    versions.add_argument("--fpr", type=float, default=0.01)
+
     effects = list(default_suite())
     audition = sub.add_parser("audition", help="listen to audio before and after a degradation")
     audition.add_argument("audio", nargs="?", help="audio file; omit for a synthetic track")
@@ -251,7 +303,14 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
     try:
-        if args.command == "demo":
+        if args.command == "eval-versions":
+            if args.versions < 2:
+                parser.error("--versions must be at least 2")
+            try:
+                _versions(args)
+            except ValueError as exc:
+                parser.error(str(exc))
+        elif args.command == "demo":
             refs = {f"track{i:03d}": make_track(i) for i in range(args.tracks)}
             distractors = [make_track(10_000 + i) for i in range(args.tracks)]
             _report(refs, distractors, args.fpr, args.matcher, args.output_format)

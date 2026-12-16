@@ -160,6 +160,23 @@ def spoof_suite() -> dict[str, Degradation]:
     return suite
 
 
+def version_suite() -> dict[str, Degradation]:
+    """A short suite for version identification. The pitch, tempo and speed
+    rows are the ones that break recording-level matching; a version-ID
+    system should barely notice them."""
+    suite: dict[str, Degradation] = {"clean": identity}
+    if codec_available("mp3"):
+        suite["mp3 32k"] = codec("mp3", "32k")
+    suite.update({
+        "noise 10 dB": noise(10),
+        "lowpass 2 kHz": lowpass(2000),
+        "pitch +1 st": pitch(1.0),
+        "tempo +10%": tempo(1.10),
+        "speed +10%": speed(1.10),
+    })
+    return suite
+
+
 def default_suite() -> dict[str, Degradation]:
     """The standard table. Codec rows appear only when ffmpeg supports them."""
     suite: dict[str, Degradation] = {

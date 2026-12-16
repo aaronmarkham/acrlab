@@ -143,8 +143,8 @@ uses `afplay` on macOS, then falls back to `ffplay`; Linux also supports
 ## Catalog scale
 
 `FingerprintIndex` keeps its postings in three int32 arrays sorted by hash
-(12 bytes per stored hash) and can be written to disk, so a catalog is
-hashed once:
+(12 bytes per stored hash at rest; merging newly added tracks briefly needs
+about twice that) and can be written to disk, so a catalog is hashed once:
 
 ```python
 index.save("catalog.npz")

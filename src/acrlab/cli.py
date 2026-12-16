@@ -222,6 +222,7 @@ def main(argv: list[str] | None = None) -> None:
         help="FMA root (default: ACRLAB_FMA_DIR or data/fma)",
     )
     fma.add_argument("--limit", type=int, default=20, help="tracks per split")
+    fma.add_argument("--seed", type=int, default=0, help="deterministic split shuffle")
     fma.add_argument("--cache-dir", help="decoded-audio cache override")
     fma.add_argument("--fpr", type=float, default=0.01)
 
@@ -281,8 +282,12 @@ def main(argv: list[str] | None = None) -> None:
         elif args.command == "eval-fma":
             try:
                 fma_dataset = FmaDataset(args.data_dir, cache_dir=args.cache_dir)
-                references = dict(fma_dataset.iter_audio("training", args.limit))
-                test_tracks = list(fma_dataset.iter_audio("test", args.limit))
+                references = dict(
+                    fma_dataset.iter_audio("training", args.limit, seed=args.seed)
+                )
+                test_tracks = list(
+                    fma_dataset.iter_audio("test", args.limit, seed=args.seed)
+                )
                 if len(references) < args.limit or len(test_tracks) < args.limit:
                     raise ValueError(
                         f"only loaded {len(references)} training and {len(test_tracks)} "

@@ -22,11 +22,12 @@ def write_metadata(root: Path, rows: list[tuple[int, str, str]]) -> None:
         writer.writerows(rows)
 
 
-def write_track(root: Path, track_id: int) -> Path:
+def write_track(root: Path, track_id: int, duration_s: float = 6.0) -> Path:
     padded = f"{track_id:06d}"
     path = root / "fma_small" / padded[:3] / f"{padded}.mp3"
     path.parent.mkdir(parents=True, exist_ok=True)
-    samples = np.sin(2 * np.pi * 440 * np.arange(8000) / 8000).astype(np.float32)
+    sample_count = int(8000 * duration_s)
+    samples = np.sin(2 * np.pi * 440 * np.arange(sample_count) / 8000).astype(np.float32)
     sf.write(path, samples, 8000, format="WAV")
     return path
 
@@ -76,6 +77,49 @@ def test_iter_audio_skips_bad_track_and_reuses_cache(tmp_path, monkeypatch):
     assert [track_id for track_id, _audio in cached] == ["000002"]
 
 
+def test_short_track_is_skipped_and_not_cached(tmp_path):
+    write_metadata(tmp_path, [(1, "training", "small"), (2, "training", "small")])
+    write_track(tmp_path, 1, duration_s=0.2)
+    write_track(tmp_path, 2)
+    errors = io.StringIO()
+
+    loaded = list(FmaDataset(tmp_path, error_stream=errors).iter_audio("training", limit=1))
+
+    assert [track_id for track_id, _audio in loaded] == ["000002"]
+    assert "shorter than the 5s minimum" in errors.getvalue()
+    assert not (tmp_path / "cache" / "decoded-8000hz" / "000001.npz").exists()
+
+
+def test_corrupt_zip_cache_is_redecoded(tmp_path):
+    write_metadata(tmp_path, [(3, "training", "small")])
+    write_track(tmp_path, 3)
+    cache = tmp_path / "cache" / "decoded-8000hz" / "000003.npz"
+    cache.parent.mkdir(parents=True)
+    cache.write_bytes(b"PK\x03\x04" + b"\0" * 64)
+    errors = io.StringIO()
+
+    loaded = list(FmaDataset(tmp_path, error_stream=errors).iter_audio("training", limit=1))
+
+    assert [track_id for track_id, _audio in loaded] == ["000003"]
+    assert "Ignoring unreadable cache" in errors.getvalue()
+    with np.load(cache, allow_pickle=False) as repaired:
+        assert int(repaired["sample_rate"]) == 8000
+
+
+def test_seeded_split_is_reproducible_and_not_csv_order(tmp_path):
+    rows = [(track_id, "training", "small") for track_id in range(1, 7)]
+    write_metadata(tmp_path, rows)
+    for track_id, _split, _subset in rows:
+        write_track(tmp_path, track_id)
+    dataset = FmaDataset(tmp_path)
+
+    first = [track_id for track_id, _audio in dataset.iter_audio("training", 3, seed=7)]
+    second = [track_id for track_id, _audio in dataset.iter_audio("training", 3, seed=7)]
+
+    assert first == second
+    assert first != ["000001", "000002", "000003"]
+
+
 def test_clear_error_when_mp3_decoding_is_unavailable(tmp_path, monkeypatch):
     write_metadata(tmp_path, [(1, "training", "small")])
     (tmp_path / "fma_small").mkdir()
@@ -93,7 +137,8 @@ def test_eval_fma_uses_training_references_and_test_distractors(monkeypatch):
         def __init__(self, root, cache_dir=None):
             captured.update(root=root, cache_dir=cache_dir)
 
-        def iter_audio(self, split, limit):
+        def iter_audio(self, split, limit, seed=None):
+            captured[f"{split}_seed"] = seed
             return iter([(f"{split}-1", audio)][:limit])
 
     def capture(references, distractors, _fpr, matcher, output_format):
@@ -114,6 +159,8 @@ def test_eval_fma_uses_training_references_and_test_distractors(monkeypatch):
     assert captured == {
         "root": "/tmp/fma",
         "cache_dir": "/tmp/cache",
+        "training_seed": 0,
+        "test_seed": 0,
         "references": ["training-1"],
         "distractors": 1,
         "matcher": "spectral",

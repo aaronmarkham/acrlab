@@ -53,7 +53,7 @@ def download(archive: Archive, destination: Path, retries: int = 10) -> None:
         print(f"Verified existing {destination}")
         return
 
-    retryable = (OSError, TimeoutError, urllib.error.URLError, http.client.IncompleteRead)
+    retryable = (TimeoutError, ConnectionError, urllib.error.URLError, http.client.IncompleteRead)
     for attempt in range(1, retries + 1):
         existing = destination.stat().st_size if destination.exists() else 0
         headers = {"User-Agent": "acrlab/0.1 FMA dataset downloader"}
@@ -85,9 +85,14 @@ def download(archive: Archive, destination: Path, retries: int = 10) -> None:
                         print(f"  {downloaded / 1024**3:.2f} GiB", flush=True)
                         next_report += 256 * 1024 * 1024
         except urllib.error.HTTPError as exc:
-            if exc.code == 416 and destination.is_file() and sha1(destination) == archive.sha1:
-                print(f"Verified existing {destination}")
-                return
+            if exc.code == 416 and destination.is_file():
+                if sha1(destination) == archive.sha1:
+                    print(f"Verified existing {destination}")
+                    return
+                raise RuntimeError(
+                    f"server rejected resume for complete but corrupt {destination}; "
+                    "remove the file to restart from zero"
+                ) from exc
             error: Exception = exc
         except retryable as exc:
             error = exc

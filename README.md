@@ -166,18 +166,17 @@ left out:
 ```bash
 acrlab eval-fma --limit 20
 acrlab eval-fma --limit 20 --matcher spectral
-acrlab eval-fma --limit 20 --format markdown
+acrlab eval-fma --limit 20 --seed 7 --format markdown
 ```
 
-`--limit` is the number loaded from each split. Decoded audio is resampled to
-8 kHz and cached under `data/fma/cache/decoded-8000hz`, making repeated runs
-faster. Use `--cache-dir` to put the cache elsewhere. Missing, truncated, or
-undecodable tracks are reported and skipped; the loader continues until it has
-the requested number or exhausts the split. FMA archives, extracted audio, and
-cache files stay outside Git.
-
-Large landmark runs should wait for the packed-index work in issue #3. Small
-subsets work with the current implementation.
+`--limit` is the number loaded from each split. `--seed` deterministically
+shuffles each official split before applying that limit, so small runs sample
+across the catalog instead of taking the lowest track IDs. Decoded audio is
+resampled to 8 kHz and cached under `data/fma/cache/decoded-8000hz`, making
+repeated runs faster. Use `--cache-dir` to put the cache elsewhere. Missing,
+truncated, or undecodable tracks are reported and skipped; the loader continues
+until it has the requested number or exhausts the split. FMA archives, extracted
+audio, and cache files stay outside Git.
 
 ## Auditioning degradations
 

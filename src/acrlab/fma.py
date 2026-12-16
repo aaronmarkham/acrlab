@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import csv
 import os
+import random
 import sys
 import tempfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, TextIO
@@ -31,6 +33,7 @@ class FmaDataset:
         root: str | Path,
         *,
         sample_rate: int = 8000,
+        min_duration_s: float = 5.0,
         cache_dir: str | Path | None = None,
         error_stream: TextIO | None = None,
     ):
@@ -38,6 +41,7 @@ class FmaDataset:
         self.metadata_path = self.root / "fma_metadata" / "tracks.csv"
         self.audio_dir = self.root / "fma_small"
         self.sample_rate = sample_rate
+        self.min_duration_s = min_duration_s
         self.cache_dir = (
             Path(cache_dir).expanduser()
             if cache_dir is not None
@@ -109,6 +113,14 @@ class FmaDataset:
     def _cache_path(self, track: FmaTrack) -> Path:
         return self.cache_dir / f"{track.track_id:06d}.npz"
 
+    def _validate_duration(self, track: FmaTrack, audio: Audio) -> Audio:
+        if audio.duration < self.min_duration_s:
+            raise ValueError(
+                f"track {track.track_id} duration {audio.duration:.3f}s is shorter than the "
+                f"{self.min_duration_s:g}s minimum"
+            )
+        return audio
+
     def _load_cached(self, track: FmaTrack) -> Audio:
         cache_path = self._cache_path(track)
         if cache_path.is_file():
@@ -117,11 +129,11 @@ class FmaDataset:
                     samples = cached["samples"].astype(np.float32, copy=False)
                     sample_rate = int(cached["sample_rate"])
                 if sample_rate == self.sample_rate:
-                    return Audio(samples, sample_rate)
-            except (OSError, ValueError, KeyError) as exc:
+                    return self._validate_duration(track, Audio(samples, sample_rate))
+            except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as exc:
                 print(f"Ignoring unreadable cache {cache_path}: {exc}", file=self.error_stream)
 
-        audio = load(track.path, sr=self.sample_rate)
+        audio = self._validate_duration(track, load(track.path, sr=self.sample_rate))
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         temporary: Path | None = None
         try:
@@ -141,14 +153,19 @@ class FmaDataset:
                 temporary.unlink()
         return audio
 
-    def iter_audio(self, split: str, limit: int | None = None) -> Iterator[tuple[str, Audio]]:
-        """Yield usable tracks, continuing past corrupt or missing audio files."""
+    def iter_audio(
+        self, split: str, limit: int | None = None, *, seed: int | None = None
+    ) -> Iterator[tuple[str, Audio]]:
+        """Yield usable tracks, continuing past corrupt, missing, or short files."""
         self.validate()
         if limit is not None and limit < 1:
             raise ValueError("limit must be greater than zero")
 
+        tracks = self.records(split).copy()
+        if seed is not None:
+            random.Random(seed).shuffle(tracks)
         yielded = 0
-        for track in self.records(split):
+        for track in tracks:
             if limit is not None and yielded >= limit:
                 break
             try:

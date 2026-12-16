@@ -11,6 +11,8 @@ pip install -e ".[dev]"
 pytest
 acrlab demo                              # synthetic audio, no data needed
 acrlab eval-fp refs/ distractors/        # your own catalog
+acrlab audition                          # hear a synthetic before/after example
+acrlab audition song.mp3 --effect "pitch +1 st"
 ```
 
 The codec rows need `ffmpeg` with libmp3lame and libopus on the PATH; they
@@ -83,6 +85,24 @@ print(format_table(rows))
 Positives and negatives are both degraded, so the table also catches a
 detector that starts flagging legitimate audio once it has been re-encoded.
 
+## Auditioning degradations
+
+Use `audition` to hear the same clip before and after a degradation. With no
+file, acrlab generates a deterministic synthetic track. With no `--effect`, an
+interactive terminal presents a numbered preset menu.
+
+```bash
+acrlab audition
+acrlab audition song.mp3 --effect "opus 16k" --start 30 --duration 8
+acrlab audition song.mp3 --effect "speed +5%" --save-dir audition-output
+acrlab audition --list-effects
+```
+
+After both clips play, enter `o` or `d` to replay one, `s` to save both as WAV
+files, or `q` to quit. Use `--no-interactive` to play each clip once. Playback
+uses `afplay` on macOS, then falls back to `ffplay`; Linux also supports
+`aplay`.
+
 ## Layout
 
 | module | role |
@@ -93,6 +113,7 @@ detector that starts flagging legitimate audio once it has been re-encoded.
 | `metrics.py` | EER, recall at a fixed false-positive rate |
 | `evaluate.py` | robustness harness for fingerprinters and for any scorer |
 | `pipeline.py`, `stages.py` | independent stages returning `Finding`s |
+| `playback.py` | local WAV export and command-line playback |
 | `synth.py` | deterministic music-like test audio |
 
 ## Stages

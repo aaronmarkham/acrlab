@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import argparse
+import re
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
-from .audio import load
+from .audio import crop, load
+from .degrade import default_suite
 from .evaluate import evaluate_fingerprinter, format_table
 from .embedding import EmbeddingIndex, spectral_embedder
 from .fingerprint import FingerprintIndex
+from .playback import PlaybackUnavailable, play, write_wav
 from .synth import make_track
 
 AUDIO_EXTS = {".wav", ".flac", ".ogg", ".mp3"}
@@ -32,6 +38,103 @@ def _report(references, distractors, fpr: float, matcher: str = "landmark") -> N
     print(format_table(rows, fpr))
 
 
+def _choose_effect(names: list[str]) -> str:
+    print("Choose a degradation:")
+    for number, name in enumerate(names, start=1):
+        print(f"  {number:2}. {name}")
+    while True:
+        try:
+            choice = int(input("> "))
+            return names[choice - 1]
+        except (ValueError, IndexError):
+            print(f"Enter a number from 1 to {len(names)}.")
+
+
+def _slug(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+
+
+def _save_pair(
+    directory: str | Path,
+    source_name: str,
+    effect_name: str,
+    original_path: Path,
+    degraded_path: Path,
+) -> tuple[Path, Path]:
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    stem = _slug(source_name) or "audio"
+    original_out = directory / f"{stem}-original.wav"
+    degraded_out = directory / f"{stem}-{_slug(effect_name)}.wav"
+    shutil.copy2(original_path, original_out)
+    shutil.copy2(degraded_path, degraded_out)
+    print(f"Saved {original_out}")
+    print(f"Saved {degraded_out}")
+    return original_out, degraded_out
+
+
+def _audition(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    suite = default_suite()
+    if args.list_effects:
+        print("\n".join(suite))
+        return
+
+    effect_name = args.effect
+    if effect_name is None:
+        if sys.stdin.isatty() and not args.no_interactive:
+            effect_name = _choose_effect(list(suite))
+        else:
+            effect_name = "speed +5%"
+
+    if args.start < 0:
+        parser.error("--start must be zero or greater")
+    if args.duration <= 0:
+        parser.error("--duration must be greater than zero")
+
+    if args.audio:
+        source_path = Path(args.audio)
+        audio = load(source_path)
+        source_name = source_path.stem
+        if args.start >= audio.duration:
+            parser.error(
+                f"--start ({args.start:g}s) is outside the {audio.duration:.2f}s audio file"
+            )
+    else:
+        audio = make_track(args.seed, duration_s=args.start + args.duration)
+        source_name = f"synthetic-{args.seed}"
+
+    original = crop(audio, args.start, args.duration)
+    degraded = suite[effect_name](original)
+
+    with tempfile.TemporaryDirectory(prefix="acrlab-audition-") as tmp:
+        original_path = write_wav(Path(tmp) / "original.wav", original)
+        degraded_path = write_wav(Path(tmp) / "degraded.wav", degraded)
+
+        if args.save_dir:
+            _save_pair(args.save_dir, source_name, effect_name, original_path, degraded_path)
+
+        print(f"Playing original ({original.duration:.2f}s)...")
+        play(original_path)
+        print(f"Playing {effect_name} ({degraded.duration:.2f}s)...")
+        play(degraded_path)
+
+        if args.no_interactive or not sys.stdin.isatty():
+            return
+        while True:
+            choice = input("[o] original  [d] degraded  [s] save  [q] quit\n> ").strip().lower()
+            if choice in {"", "q"}:
+                return
+            if choice == "o":
+                play(original_path)
+            elif choice == "d":
+                play(degraded_path)
+            elif choice == "s":
+                destination = args.save_dir or Path.cwd() / "acrlab-audition"
+                _save_pair(destination, source_name, effect_name, original_path, degraded_path)
+            else:
+                print("Choose o, d, s, or q.")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="acrlab")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -45,17 +148,39 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument("distractors", help="directory of tracks NOT in the index")
     ev.add_argument("--fpr", type=float, default=0.01)
 
-    for p in (demo, ev):
-        p.add_argument("--matcher", choices=sorted(MATCHERS), default="landmark")
+    for command in (demo, ev):
+        command.add_argument("--matcher", choices=sorted(MATCHERS), default="landmark")
+
+    effects = list(default_suite())
+    audition = sub.add_parser("audition", help="listen to audio before and after a degradation")
+    audition.add_argument("audio", nargs="?", help="audio file; omit for a synthetic track")
+    audition.add_argument("--effect", choices=effects, help="degradation preset to audition")
+    audition.add_argument("--start", type=float, default=0.0, help="clip start in seconds")
+    audition.add_argument("--duration", type=float, default=8.0, help="clip length in seconds")
+    audition.add_argument("--seed", type=int, default=0, help="synthetic track seed")
+    audition.add_argument("--save-dir", help="also save the original and degraded WAV files")
+    audition.add_argument("--list-effects", action="store_true", help="list available presets")
+    audition.add_argument(
+        "--no-interactive", action="store_true", help="play each clip once without replay prompts"
+    )
 
     args = parser.parse_args(argv)
-    if args.command == "demo":
-        refs = {f"track{i:03d}": make_track(i) for i in range(args.tracks)}
-        distractors = [make_track(10_000 + i) for i in range(args.tracks)]
-        _report(refs, distractors, args.fpr, args.matcher)
-    else:
-        _report(_load_dir(args.references), list(_load_dir(args.distractors).values()),
-                args.fpr, args.matcher)
+    try:
+        if args.command == "demo":
+            refs = {f"track{i:03d}": make_track(i) for i in range(args.tracks)}
+            distractors = [make_track(10_000 + i) for i in range(args.tracks)]
+            _report(refs, distractors, args.fpr, args.matcher)
+        elif args.command == "eval-fp":
+            _report(
+                _load_dir(args.references),
+                list(_load_dir(args.distractors).values()),
+                args.fpr,
+                args.matcher,
+            )
+        else:
+            _audition(args, parser)
+    except PlaybackUnavailable as exc:
+        parser.exit(1, f"acrlab: error: {exc}\n")
 
 
 if __name__ == "__main__":

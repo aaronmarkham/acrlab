@@ -166,7 +166,7 @@ def test_eval_fma_uses_training_references_and_test_distractors(monkeypatch):
         "distractors": 1,
         "matcher": "spectral",
         "output_format": "markdown",
-        "sample_rate": 8000,
+        "sample_rate": 16000,
     }
 
 
@@ -219,3 +219,18 @@ def test_permissive_only_needs_the_license_column(tmp_path):
     (tmp_path / "fma_small").mkdir()
     with pytest.raises(ValueError, match="license"):
         FmaDataset(tmp_path, permissive_only=True).records("training")
+
+
+def test_license_allow_list_fails_closed():
+    from acrlab.fma import is_permissive
+    assert is_permissive("Attribution")
+    assert is_permissive("Attribution 2.0 UK: England ")  # FMA's trailing space
+    assert is_permissive("Public Domain Mark 1.0")
+    assert not is_permissive("Attribution-Non Commercial 3.0")  # unlisted spelling
+    assert not is_permissive("Art Libre")
+    assert not is_permissive("")
+
+
+def test_eval_fma_rejects_non_positive_distractors(tmp_path):
+    with pytest.raises(SystemExit):
+        cli.main(["eval-fma", "--data-dir", str(tmp_path), "--limit", "1", "--distractors", "0"])

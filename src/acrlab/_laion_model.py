@@ -1,7 +1,7 @@
 # Vendored from https://huggingface.co/laion/neural-audio-fingerprint (model.py) at revision
 # 5dd84fa09ddbfb36f0d3740d896fea213cba5d47. Licensed under the Apache License, Version 2.0:
-# https://www.apache.org/licenses/LICENSE-2.0. Unmodified except for this header; the
-# `load` helper was removed in favour of acrlab.neural.load_laion_fingerprinter.
+# https://www.apache.org/licenses/LICENSE-2.0 (copy in LICENSES/Apache-2.0.txt). Unmodified
+# except for this header; the `load` helper was removed in favour of acrlab.neural.load_laion_fingerprinter.
 """Neural audio fingerprint: 1 s of 16 kHz mono audio (B, 16000) in [-1, 1] -> (B, 128) L2-normalised embedding.
 
 Front end: 64-band log-mel (25 ms window, 10 ms hop, 30 Hz - 8 kHz) divided by the window's mean energy, so the

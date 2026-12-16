@@ -67,8 +67,26 @@ def _load_dataset(path: str | Path, tracks: int, seed: int) -> tuple[dict[str, A
 MATCHERS = {
     "landmark": FingerprintIndex,
     "spectral": lambda: EmbeddingIndex(spectral_embedder(), hop_s=0.125, query_stride=4),
-    "neural": lambda: __import__("acrlab.neural", fromlist=["laion_index"]).laion_index(),
+    "neural": lambda: _neural_index(),
 }
+
+
+class MissingExtra(RuntimeError):
+    """An optional dependency the chosen command needs is not installed."""
+
+
+def _neural_index():
+    try:
+        import torch  # noqa: F401
+        import torchaudio  # noqa: F401
+    except ImportError as exc:
+        raise MissingExtra(
+            f"the neural matcher needs torch and torchaudio ({exc.name} is missing); "
+            'install them with: pip install "acrlab[neural]"'
+        ) from exc
+    from .neural import laion_index
+
+    return laion_index()
 
 
 def _report(
@@ -225,6 +243,15 @@ def _versions(args) -> None:
         print(f"\n{name}\n{format_version_table(rows, args.fpr)}")
 
 
+def _print_license_summary(dataset) -> None:
+    """Every licence in the subset, kept or dropped, with track counts."""
+    counts = dataset.license_counts
+    kept = sum(n for (_, ok), n in counts.items() if ok)
+    print(f"--permissive-only: kept {kept} of {sum(counts.values())} FMA-small tracks", file=sys.stderr)
+    for (name, ok), n in sorted(counts.items(), key=lambda kv: (not kv[0][1], -kv[1])):
+        print(f"  {'kept   ' if ok else 'dropped'} {n:5d}  {name or '(blank)'}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="acrlab")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -271,8 +298,9 @@ def main(argv: list[str] | None = None) -> None:
         help="only tracks licensed CC BY, CC BY-SA, CC0 or public domain (no NC/ND)",
     )
     fma.add_argument(
-        "--sample-rate", type=int,
-        help="decode rate (default: 16000 for the neural matcher, else 8000)",
+        "--sample-rate", type=int, default=16000,
+        help="decode rate for every matcher (default: 16000), so each degradation row is "
+             "the same signal in every column",
     )
     fma.add_argument("--seed", type=int, default=0, help="deterministic split shuffle")
     fma.add_argument("--cache-dir", help="decoded-audio cache override")
@@ -356,8 +384,12 @@ def main(argv: list[str] | None = None) -> None:
             )
         elif args.command == "eval-fma":
             try:
-                sample_rate = args.sample_rate or (16000 if args.matcher == "neural" else 8000)
-                n_distractors = args.distractors or args.limit
+                if args.limit < 1:
+                    parser.error("--limit must be greater than zero")
+                if args.distractors is not None and args.distractors < 1:
+                    parser.error("--distractors must be greater than zero")
+                sample_rate = args.sample_rate
+                n_distractors = args.distractors if args.distractors is not None else args.limit
                 options = {"sample_rate": sample_rate}
                 if args.permissive_only:
                     options["permissive_only"] = True
@@ -369,6 +401,8 @@ def main(argv: list[str] | None = None) -> None:
                 test_tracks = list(
                     fma_dataset.iter_audio(distractor_splits, n_distractors, seed=args.seed)
                 )
+                if args.permissive_only:
+                    _print_license_summary(fma_dataset)
                 if len(references) < args.limit or len(test_tracks) < n_distractors:
                     raise ValueError(
                         f"only loaded {len(references)} training and {len(test_tracks)} "
@@ -387,6 +421,8 @@ def main(argv: list[str] | None = None) -> None:
             _audition(args, parser)
     except PlaybackUnavailable as exc:
         parser.exit(1, f"acrlab: error: {exc}\n")
+    except MissingExtra as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":

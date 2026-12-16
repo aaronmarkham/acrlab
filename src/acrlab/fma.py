@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+from collections import Counter
 import os
 import random
 import sys
@@ -27,18 +28,36 @@ class FmaTrack:
 
     @property
     def permissive(self) -> bool:
-        """True for CC BY, CC BY-SA, CC0 and public-domain tracks: licences
-        without NonCommercial or NoDerivatives terms."""
+        """True when the track's licence string is on `PERMISSIVE_LICENSES`."""
         return is_permissive(self.license)
 
 
-_RESTRICTED = ("noncommercial", "non-commercial", "noderiv", "no deriv", "no-deriv")
-_PERMISSIVE = ("attribution", "public domain", "cc0", "zero")
+# Every licence string in FMA-small (63 distinct) that allows commercial use
+# and derivatives: CC BY, CC BY-SA (copyleft, but no NC/ND), CC0 and public
+# domain. This is an allow-list: a string not listed here, including a new
+# spelling of a listed licence, is treated as not permissive. Deliberately
+# left out: "Art Libre", "Sampling Plus" and blank licences. 1,374 tracks.
+PERMISSIVE_LICENSES = frozenset({
+    "Attribution",
+    "Attribution 2.0 France",
+    "Attribution 2.0 UK: England",
+    "Attribution 2.5 Canada",
+    "Attribution 2.5 Italy",
+    "Attribution 3.0 International",
+    "Attribution 3.0 United States",
+    "Attribution-Share Alike 3.0 Germany",
+    "Attribution-Share Alike 3.0 United States",
+    "Attribution-ShareAlike",
+    "Attribution-ShareAlike 3.0 International",
+    "CC0 1.0 Universal",
+    "Creative Commons Attribution",
+    "Public Domain",
+    "Public Domain Mark 1.0",
+})
 
 
 def is_permissive(license_text: str) -> bool:
-    text = license_text.lower()
-    return not any(term in text for term in _RESTRICTED) and any(t in text for t in _PERMISSIVE)
+    return license_text.strip() in PERMISSIVE_LICENSES
 
 
 class FmaDataset:
@@ -54,10 +73,13 @@ class FmaDataset:
         error_stream: TextIO | None = None,
         permissive_only: bool = False,
     ):
-        """`permissive_only` keeps only tracks whose FMA licence has no
-        NonCommercial or NoDerivatives terms (see `FmaTrack.permissive`)."""
+        """`permissive_only` keeps only tracks whose FMA licence is on
+        `PERMISSIVE_LICENSES` (CC BY, CC BY-SA, CC0, public domain).
+        `license_counts` records every licence seen in the subset, and whether
+        it was kept, so the filter can be audited."""
         self.root = Path(root).expanduser()
         self.permissive_only = permissive_only
+        self.license_counts: Counter[tuple[str, bool]] = Counter()
         self.metadata_path = self.root / "fma_metadata" / "tracks.csv"
         self.audio_dir = self.root / "fma_small"
         self.sample_rate = sample_rate
@@ -129,6 +151,7 @@ class FmaDataset:
                     track_id, split, self.audio_dir / padded[:3] / f"{padded}.mp3",
                     row[license_column] if license_column is not None else "",
                 )
+                self.license_counts[(track.license.strip(), track.permissive)] += 1
                 if self.permissive_only and not track.permissive:
                     continue
                 records[split].append(track)

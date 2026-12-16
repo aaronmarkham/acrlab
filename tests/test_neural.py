@@ -79,3 +79,34 @@ def test_real_model_scores_unindexed_recording_below_indexed_ones(real_index):
     unindexed = index.query(crop(load(REAL[3]), 8.0, 5.0), top_k=1)[0].score
     indexed = min(index.query(crop(a, 8.0, 5.0), top_k=1)[0].score for a in tracks.values())
     assert unindexed < indexed - 0.2
+
+
+def test_explicit_weights_path_is_checksummed(tmp_path):
+    """A loadable checkpoint with the right config but other weights is refused."""
+    from acrlab._laion_model import Fingerprinter
+
+    fake = tmp_path / "model.pt"
+    torch.save({"cfg": {"arch": "FPTransformer", "stem": "patch", "block": "fused",
+                        "d": 64, "layers": 1, "heads": 4, "ffn": 2, "dim_out": 128},
+                "model": Fingerprinter(64, 1, 4, 2, 128).state_dict()}, fake)
+    with pytest.raises(ValueError, match="SHA-256"):
+        neural.load_laion_fingerprinter(fake)
+    with pytest.raises(ValueError, match="SHA-256"):
+        neural.laion_index(fake)
+    assert neural.load_laion_fingerprinter(fake, verify=False) is not None
+
+
+def test_interrupted_download_leaves_no_partial_file(tmp_path, monkeypatch):
+    class Dropping:
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
+            return False
+        def read(self, _n):
+            raise ConnectionResetError("dropped")
+
+    monkeypatch.setattr(neural.urllib.request, "urlopen", lambda *a, **k: Dropping())
+    target = tmp_path / "cache" / "model.pt"
+    with pytest.raises(ConnectionResetError):
+        neural.fetch_laion_weights(target)
+    assert list(target.parent.iterdir()) == []

@@ -95,14 +95,13 @@ index = EmbeddingIndex(embed=my_model_embed, sr=8000, win_s=1.0, hop_s=0.5)
 a 128-d unit vector, trained contrastively to survive re-encoding, filtering,
 reverb, mixing and speed changes of up to 3%. The architecture is vendored in
 `_laion_model.py`. The 321 MB weights download once from a pinned revision into
-`~/.cache/acrlab` (or `ACRLAB_MODEL_DIR`) and are checked against their
-published SHA-256 before use.
+`~/.cache/acrlab` (or `ACRLAB_MODEL_DIR`). Every load, of the default copy or an
+explicit path, is checked against the published SHA-256; `verify=False` is the
+deliberate opt-out for a different checkpoint.
 
 ```bash
 pip install -e ".[neural]"
 acrlab demo --matcher neural
-acrlab eval-fma --permissive-only --limit 1000 --distractors 300 \
-  --distractor-split heldout --matcher neural
 ```
 
 ```python
@@ -114,43 +113,62 @@ index = laion_index()   # EmbeddingIndex: 1 s windows, 0.25 s reference hop, 0.5
 
 1,000 FMA-small training tracks are indexed. 300 tracks from the test and
 validation splits (artist-disjoint from training) are the unindexed
-distractors. Only tracks licensed CC BY, CC BY-SA, CC0 or public domain are
-used (`--permissive-only`: 1,374 of FMA-small's 8,000). Each track gives two
-5-second queries, so 2,000 positives and 600 negatives per row. Cells are
-top-1 / recall at 1% FPR.
+distractors. Only tracks whose licence is CC BY, CC BY-SA (copyleft, but no
+NC/ND terms), CC0 or public domain are used: `--permissive-only` keeps 1,374 of
+FMA-small's 8,000 (1,035 training, 243 validation, 96 test) against an explicit
+allow-list in `fma.py`, and prints every licence string it kept or dropped.
+Every column decodes at 16 kHz, so each row is the same signal for all three
+matchers. Each track gives two 5-second queries: 2,000 positives and 600
+negatives per row. Cells are top-1 / recall at 1% FPR.
+
+```bash
+for m in landmark spectral neural; do
+  acrlab eval-fma --permissive-only --limit 1000 --distractors 300 \
+    --distractor-split heldout --seed 0 --sample-rate 16000 \
+    --matcher $m --format markdown
+done
+```
 
 | degradation | landmark | spectral (untrained) | neural (LAION) |
 |---|---:|---:|---:|
 | clean | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
-| noise 10 dB | 0.99 / 0.99 | 0.95 / 0.91 | **1.00 / 1.00** |
-| noise 0 dB | 0.94 / 0.84 | 0.19 / 0.11 | **1.00 / 1.00** |
-| low-pass 2 kHz | **1.00 / 1.00** | 0.27 / 0.21 | 0.99 / 0.99 |
-| hard clipping, 30% peak | 0.99 / 0.99 | 0.99 / 0.99 | 0.99 / 1.00 |
+| noise 10 dB | 0.99 / 0.99 | 0.98 / 0.97 | **1.00 / 1.00** |
+| noise 0 dB | 0.97 / 0.93 | 0.62 / 0.46 | **1.00 / 1.00** |
+| low-pass 2 kHz | **1.00 / 1.00** | 0.36 / 0.28 | 0.99 / 0.99 |
+| hard clipping, 30% peak | 0.99 / 0.99 | 0.99 / 0.99 | **0.99 / 1.00** |
 | MP3 32 kbps | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
-| Opus 16 kbps | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
-| speed +2% | 0.75 / 0.39 | 1.00 / 1.00 | 1.00 / 1.00 |
-| speed +5% | 0.01 / 0.01 | 1.00 / 0.98 | **1.00 / 1.00** |
-| speed +10% | 0.01 / 0.01 | **0.94** / 0.44 | 0.79 / **0.57** |
-| tempo +5% | 0.99 / 0.95 | 1.00 / 0.99 | 1.00 / 1.00 |
-| tempo +10% | 0.85 / 0.45 | 1.00 / 0.86 | **1.00 / 1.00** |
-| pitch +0.5 semitone | 0.10 / 0.02 | 1.00 / 1.00 | 1.00 / 1.00 |
-| pitch +1 semitone | 0.02 / 0.01 | **1.00 / 0.99** | 0.97 / 0.94 |
+| Opus 16 kbps | 0.99 / 1.00 | **1.00 / 1.00** | **1.00 / 1.00** |
+| speed +2% | 0.75 / 0.38 | **1.00 / 1.00** | **1.00 / 1.00** |
+| speed +5% | 0.02 / 0.01 | 1.00 / 0.98 | **1.00 / 1.00** |
+| speed +10% | 0.01 / 0.01 | **0.94 / 0.44** | 0.79 / 0.57 |
+| tempo +5% | 0.98 / 0.85 | **1.00 / 1.00** | **1.00 / 1.00** |
+| tempo +10% | 0.77 / 0.22 | 1.00 / 0.75 | **1.00 / 1.00** |
+| pitch +0.5 semitone | 0.29 / 0.08 | **1.00 / 1.00** | **1.00 / 1.00** |
+| pitch +1 semitone | 0.08 / 0.02 | **1.00 / 0.99** | 0.97 / 0.94 |
 
 Three things show up that the 20-track synthetic demo hides:
 
-- **The untrained spectral embedding stops being specific at scale.** It
-  matched the neural model on small catalogs. At 1,000 tracks it falls to 0.19
-  top-1 under 0 dB noise and 0.27 under a 2 kHz low-pass, because coarse band
-  energies of different songs start to look alike.
+- **The untrained spectral embedding loses specificity at scale.** It matched
+  the neural model on small catalogs. At 1,000 tracks it falls to 0.62 top-1
+  under 0 dB noise and 0.36 under a 2 kHz low-pass, because coarse band
+  energies of different songs start to look alike. The neural model holds 1.00
+  and 0.99 on those rows.
 - **The trained model fixes the landmark matcher's failures** under speed,
-  tempo and pitch change, and holds up under heavy noise, with no row below
-  0.97 top-1 except speed +10%.
+  tempo and pitch change, and stays at or above 0.97 top-1 on every row except
+  speed +10%.
 - **Speed +10% is outside its training range** (±3%), and that is its weakest
-  row: 0.79 top-1, 0.57 recall.
+  row: 0.79 top-1, 0.57 recall. The spectral baseline does better there on
+  top-1 (0.94) but worse on recall (0.44).
+
+The decode rate matters for these comparisons. An earlier version of this
+table ran landmark and spectral at 8 kHz and the neural model at 16 kHz.
+Noise and low-pass rows are not the same signal at different rates: at 8 kHz
+spectral scored 0.19 under 0 dB noise and 0.27 under the low-pass. All three
+columns above use one 16 kHz decode.
 
 Cost on CPU (32-core aarch64, no GPU): the neural run took 106 minutes, against
-21 to 22 minutes for the other two, each run including decoding all 1,300
-tracks. The model is an 80M-parameter transformer applied to every 1-second
+30 minutes each for landmark and spectral at 16 kHz, every run including
+decoding all 1,300 tracks. The model is an 80M-parameter transformer applied to every 1-second
 window; a GPU or a smaller query budget is the way to go larger.
 
 ## Evaluating any detector
@@ -239,12 +257,13 @@ acrlab eval-fma --limit 20 --seed 7 --format markdown
 `--limit` is the number of indexed training tracks; `--distractors` (default:
 the same number) sets the unindexed ones, drawn from `test` or, with
 `--distractor-split heldout`, from test plus validation. `--permissive-only`
-keeps only tracks whose FMA licence has no NonCommercial or NoDerivatives terms.
-The neural matcher decodes at 16 kHz, the others at 8 kHz (`--sample-rate`
-overrides). `--seed` deterministically
+keeps only tracks whose FMA licence is on the allow-list (CC BY, CC BY-SA, CC0,
+public domain) and lists the licences it kept and dropped. Every matcher
+decodes at 16 kHz by default (`--sample-rate` overrides), so a degradation is
+the same signal whichever matcher sees it. `--seed` deterministically
 shuffles each official split before applying that limit, so small runs sample
 across the catalog instead of taking the lowest track IDs. Decoded audio is
-resampled to 8 kHz and cached under `data/fma/cache/decoded-8000hz`, making
+cached per rate, under `data/fma/cache/decoded-16000hz` by default, making
 repeated runs faster. Use `--cache-dir` to put the cache elsewhere. Missing,
 truncated, or undecodable tracks are reported and skipped; the loader continues
 until it has the requested number or exhausts the split. FMA archives, extracted

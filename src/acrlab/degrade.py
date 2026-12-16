@@ -147,6 +147,19 @@ def codec(name: str, bitrate: str) -> Degradation:
     return apply
 
 
+def spoof_suite() -> dict[str, Degradation]:
+    """A short suite for model-backed detectors, where every row costs a
+    full model pass per file: the edits that most often strip the cues a
+    synthetic-audio detector relies on."""
+    suite: dict[str, Degradation] = {"clean": identity}
+    if codec_available("mp3"):
+        suite["mp3 32k"] = codec("mp3", "32k")
+    if codec_available("opus"):
+        suite["opus 16k"] = codec("opus", "16k")
+    suite.update({"noise 10 dB": noise(10), "lowpass 4 kHz": lowpass(4000)})
+    return suite
+
+
 def default_suite() -> dict[str, Degradation]:
     """The standard table. Codec rows appear only when ffmpeg supports them."""
     suite: dict[str, Degradation] = {

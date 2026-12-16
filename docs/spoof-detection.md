@@ -12,32 +12,53 @@ finding. It is built from three pieces that are useful on their own:
 ## What has and has not been run
 
 Everything except the real model has tests: windowing, aggregation, silence
-skipping, span localisation, calibration, the labelled evaluation, and the
-adapter wiring against a stub with the model card's interface.
+handling, span localisation, calibration, the labelled evaluation and its
+cache, and both adapters (the PyTorch one against a stub with the wrapper's
+interface, the ONNX one against a toy ONNX model with the real input shape).
 
-The W2V2-AASIST model itself has **not** been run. `w2v2_aasist_scorer`
-follows the interface on the
-[model card](https://huggingface.co/SpeechAntiSpoofingBenchmarks/W2V2-AASIST).
-The first real run should confirm the input length (the card says 64,600
-samples, while its own example passes 48,000) and the score direction.
+The W2V2-AASIST model itself has **not** been run through this code. Its
+interface was confirmed by reading the
+[model repository](https://huggingface.co/SpeechAntiSpoofingBenchmarks/W2V2-AASIST):
+input is exactly 64,600 samples at 16 kHz, and `score_batch` returns the
+bona-fide logit, so negating it gives a spoof score. What remains unchecked
+is the ONNX export's output layout and numerical agreement with PyTorch.
 
 ## Using it
 
 ```python
 from acrlab.spoof import SpoofStage
 
-# A local copy of the model repository, with the checkpoint and the XLS-R
-# base weights the model card tells you to fetch.
-stage = SpoofStage.from_w2v2_aasist("models/W2V2-AASIST", aggregate="mean")
+# pip install "acrlab[spoof]"  (onnxruntime only)
+stage = SpoofStage.from_w2v2_aasist_onnx("models/W2V2-AASIST/w2v2-aasist.onnx")
 
-stage.calibrate(genuine_tracks, fpr=0.01)   # scores are raw logits until this
+cal = stage.calibrate(genuine_tracks, fpr=0.01)   # scores are raw logits until this
 finding = stage.run(audio)[0]
 finding.flagged, finding.detail["spans"]
 ```
 
+`SpoofStage.from_w2v2_aasist(repo_dir)` is the PyTorch reference path. It
+needs `speech_spoof_bench`, fairseq 0.12.2 and the 3.8 GB XLS-R base
+weights, so use it to check the ONNX path, not for everyday runs.
+
 Any other model plugs in as a function
 `(windows [n, samples], sample_rate) -> scores [n]`, higher meaning more
 synthetic.
+
+### Calibration
+
+`calibrate` sets two thresholds at the requested false-positive rate and
+returns a record of what it used:
+
+- `threshold`, from per-track scores, decides whether a track is flagged.
+- `window_threshold`, from pooled window scores, decides which windows form
+  the reported spans. Window scores spread wider than their per-track mean,
+  so one threshold cannot serve both. Spans are reported only for flagged
+  tracks.
+
+Tracks with no audible window score NaN and are dropped and counted, never
+scored as 0.0, which is a real and extreme value on a logit scale.
+Calibration raises when fewer than `1 / fpr` usable tracks remain, because
+the threshold would then be just the highest genuine score.
 
 ### Music
 
@@ -59,13 +80,24 @@ Recalibrate after changing it: the threshold belongs to the aggregate.
 ## Evaluating
 
 ```python
-from acrlab.labeled import evaluate_labeled, read_manifest
+from acrlab.labeled import ScoreCache, evaluate_labeled, read_manifest
 from acrlab.evaluate import format_table
 
-results, skipped = evaluate_labeled(stage.score, read_manifest("singfake/manifest.csv"))
-for group, rows in results.items():
+result = evaluate_labeled(
+    stage.score, read_manifest("singfake/manifest.csv"),
+    cache=ScoreCache("runs/scores.json"), scorer_id="w2v2-aasist-onnx/mean/full-mix",
+)
+print(result.coverage())
+for group, rows in result.groups.items():
     print(group, format_table(rows), sep="\n")
 ```
+
+Unreadable files and files with no audible window are left out and listed
+in the result, so every table states how many files it covers. The default
+suite is the short `spoof_suite()` (clean, mp3, opus, noise, low-pass),
+since each row costs a model pass per file. The cache holds final track
+scores: change `scorer_id` whenever the model, aggregate, windowing or
+preprocessing changes.
 
 The manifest is `path,label[,group]`. Put the generalisation split in
 `group` (seen vs unseen singer, generator, or codec) and compare the groups,
@@ -81,6 +113,10 @@ at chance after a 4 kHz low-pass.
 
 ## Still to do for issue #5
 
-1. Run the real model and confirm the adapter.
-2. Build manifests for SingFake or CtrSVDD and record a results table.
-3. Compare full mix against separated vocals.
+1. Run the ONNX scorer on real audio and confirm its output layout.
+2. Check the adapter exactly: the model repository publishes per-utterance
+   reference scores for ASVspoof 2019 LA and In-the-Wild, computed on the
+   same first-64,600-sample window. Score a few dozen of those files and
+   compare.
+3. Build manifests for SingFake or CtrSVDD and record a results table.
+4. Compare full mix against separated vocals.

@@ -5,13 +5,17 @@ and reports one finding per track. Scores are on the model's own scale, so
 the stage flags nothing until it has a threshold: pass one, or call
 `calibrate` with audio known to be genuine.
 
-The model is supplied as a `ClipScorer`. `w2v2_aasist_scorer` builds one for
-the W2V2-AASIST checkpoint (wav2vec 2.0 XLS-R front end, AASIST back end).
+The model is supplied as a `ClipScorer`. Two are provided for the
+W2V2-AASIST checkpoint (wav2vec 2.0 XLS-R front end, AASIST back end):
+`w2v2_aasist_onnx_scorer`, which needs only onnxruntime, and
+`w2v2_aasist_scorer`, the PyTorch reference path.
 """
 from __future__ import annotations
 
 import importlib
+import math
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -19,11 +23,27 @@ import numpy as np
 
 from .metrics import threshold_at_fpr
 from .types import Audio, Finding
-from .windowed import ClipScorer, WindowedDetector
+from .windowed import ClipScorer, WindowedDetector, WindowedResult
 
-# W2V2-AASIST was trained on 64,600-sample clips at 16 kHz.
+# W2V2-AASIST scores exactly 64,600 samples at 16 kHz. Its wrapper does not
+# resample (it ignores the sample rates it is given), so the 16 kHz resample
+# in WindowedDetector is what makes other input rates correct. Do not change
+# these for this model.
 W2V2_AASIST_SR = 16000
-W2V2_AASIST_WIN_S = 64600 / 16000
+W2V2_AASIST_SAMPLES = 64600
+W2V2_AASIST_WIN_S = W2V2_AASIST_SAMPLES / W2V2_AASIST_SR
+
+
+@dataclass
+class Calibration:
+    """What a threshold was derived from, so it can be audited."""
+
+    fpr: float
+    threshold: float          # track level
+    window_threshold: float   # window level, for spans
+    n_tracks: int             # genuine tracks that produced a score
+    n_windows: int
+    n_dropped: int            # genuine tracks with no audible window
 
 
 class SpoofStage:
@@ -34,6 +54,7 @@ class SpoofStage:
         clip_scorer: ClipScorer,
         *,
         threshold: float | None = None,
+        window_threshold: float | None = None,
         sr: int = W2V2_AASIST_SR,
         win_s: float = W2V2_AASIST_WIN_S,
         hop_s: float | None = None,
@@ -42,78 +63,199 @@ class SpoofStage:
         label: str = "synthetic_voice",
         **detector_options,
     ):
-        """`preprocess` runs before windowing. For music, pass a vocal
+        """`threshold` decides whether a track is flagged. `window_threshold`
+        decides which windows count toward the reported spans; it is a
+        separate number because window scores spread wider than track
+        scores. With `aggregate="max"` the two coincide, so it defaults to
+        `threshold` there and to no spans otherwise.
+
+        `preprocess` runs before windowing. For music, pass a vocal
         separator: a detector trained on speech should hear the voice, not
         the backing track, and silent stretches of the stem are skipped."""
         self.detector = WindowedDetector(
             clip_scorer, sr=sr, win_s=win_s, hop_s=hop_s, aggregate=aggregate, **detector_options
         )
-        self.threshold, self.preprocess, self.label = threshold, preprocess, label
+        self.threshold, self.window_threshold = threshold, window_threshold
+        self.preprocess, self.label = preprocess, label
+        self.calibration: Calibration | None = None
 
-    def score(self, audio: Audio) -> float:
-        """Track-level score; higher means more likely synthetic."""
-        return self._result(audio).score
+    def _window_threshold(self) -> float | None:
+        if self.window_threshold is not None:
+            return self.window_threshold
+        return self.threshold if self.detector.aggregate == "max" else None
 
-    def _result(self, audio: Audio):
+    def _result(self, audio: Audio, window_threshold: float | None = None) -> WindowedResult:
         if self.preprocess is not None:
             audio = self.preprocess(audio)
-        return self.detector.score(audio, self.threshold)
+        return self.detector.score(audio, window_threshold)
 
-    def calibrate(self, genuine: list[Audio], fpr: float = 0.01) -> float:
-        """Set the threshold so that at most `fpr` of this genuine audio is
-        flagged. Calibrate on audio that looks like production traffic: the
-        same codecs, genres and preprocessing."""
-        scores = np.array([self.score(a) for a in genuine])
-        self.threshold = threshold_at_fpr(scores, fpr)
-        return self.threshold
+    def score(self, audio: Audio) -> float:
+        """Track-level score; higher means more likely synthetic. NaN when
+        the track has no audible window to score."""
+        return self._result(audio).score
+
+    def calibrate(
+        self, genuine: list[Audio], fpr: float = 0.01, allow_small: bool = False
+    ) -> Calibration:
+        """Set both thresholds so that at most `fpr` of this genuine audio is
+        flagged: tracks for `threshold`, pooled windows for `window_threshold`.
+
+        Tracks with no audible window are dropped and counted. Fewer than
+        1 / fpr usable tracks cannot resolve the requested rate (the
+        threshold would just be the highest genuine score), so that raises
+        unless `allow_small` is set.
+
+        Calibrate on audio that looks like production traffic: the same
+        codecs, genres and preprocessing."""
+        results = [self._result(a) for a in genuine]
+        scored = [r for r in results if r.n_windows > 0]
+        needed = math.ceil(1 / fpr) if fpr > 0 else 1
+        if len(scored) < needed and not allow_small:
+            raise ValueError(
+                f"{len(scored)} usable genuine tracks cannot resolve a {fpr:.2%} "
+                f"false-positive rate; need at least {needed} "
+                f"({len(results) - len(scored)} had no audible window). "
+                "Pass allow_small=True to calibrate anyway."
+            )
+        if not scored:
+            raise ValueError("no genuine track produced a score")
+        windows = np.concatenate([r.window_scores for r in scored])
+        self.calibration = Calibration(
+            fpr,
+            threshold_at_fpr(np.array([r.score for r in scored]), fpr),
+            threshold_at_fpr(windows, fpr),
+            len(scored), len(windows), len(results) - len(scored),
+        )
+        self.threshold = self.calibration.threshold
+        self.window_threshold = self.calibration.window_threshold
+        return self.calibration
 
     def run(self, audio: Audio) -> list[Finding]:
-        result = self._result(audio)
+        result = self._result(audio, self._window_threshold())
         calibrated = self.threshold is not None
+        flagged = calibrated and result.n_windows > 0 and result.score > self.threshold
         return [
             Finding(
                 self.name,
                 self.label,
                 result.score,
-                calibrated and result.n_windows > 0 and result.score > self.threshold,
+                flagged,
                 {
                     "calibrated": calibrated,
                     "threshold": self.threshold,
+                    "window_threshold": self._window_threshold(),
                     "aggregate": self.detector.aggregate,
                     "n_windows": result.n_windows,
                     "n_skipped_silent": result.n_skipped,
                     "window_scores": result.window_scores.tolist(),
-                    "spans": [(s.start_s, s.end_s, s.score) for s in result.spans],
+                    # Spans locate the evidence for a flag. An unflagged track
+                    # reports none, whatever its individual windows did.
+                    "spans": [(s.start_s, s.end_s, s.score) for s in result.spans]
+                    if flagged else [],
                 },
             )
         ]
 
     @classmethod
+    def from_w2v2_aasist_onnx(cls, onnx_path: str | Path, **options) -> "SpoofStage":
+        _reject_geometry_overrides(options)
+        return cls(w2v2_aasist_onnx_scorer(onnx_path), **options)
+
+    @classmethod
     def from_w2v2_aasist(cls, repo_dir: str | Path, **options) -> "SpoofStage":
+        _reject_geometry_overrides(options)
         return cls(w2v2_aasist_scorer(repo_dir), **options)
 
 
-def w2v2_aasist_scorer(repo_dir: str | Path) -> ClipScorer:
-    """ClipScorer for a local copy of the SpeechAntiSpoofingBenchmarks/W2V2-AASIST
-    model repository (it must contain `w2v2_aasist.py`, `_net.py`, the
-    checkpoint and the XLS-R base weights the model card tells you to fetch).
+def _reject_geometry_overrides(options: dict) -> None:
+    if options.get("sr", W2V2_AASIST_SR) != W2V2_AASIST_SR or (
+        abs(options.get("win_s", W2V2_AASIST_WIN_S) - W2V2_AASIST_WIN_S) > 1e-9
+    ):
+        raise ValueError("W2V2-AASIST scores 64,600-sample windows at 16 kHz; sr and win_s are fixed")
 
-    NOT RUN against the real model: this follows the interface on the model
-    card (`W2V2AASIST().load()`, then `score_batch(list_of_audio,
-    list_of_sample_rates)`, higher meaning more bona fide). The wiring is
-    tested against a stub with that interface. Importing the repository
-    executes its code, so only point this at a copy you trust.
+
+def _bona_fide_to_spoof(output: np.ndarray, n: int) -> np.ndarray:
+    """Model output -> spoof scores. Accepts two-class logits [n, 2] (index 1
+    is bona fide) or a bona-fide score per clip [n]."""
+    output = np.asarray(output, dtype=float)
+    if output.ndim == 2 and output.shape == (n, 2):
+        return -output[:, 1]
+    if output.size == n:
+        return -output.reshape(n)
+    raise ValueError(f"unexpected model output shape {output.shape} for {n} clips")
+
+
+def w2v2_aasist_onnx_scorer(onnx_path: str | Path, providers: list[str] | None = None) -> ClipScorer:
+    """ClipScorer for the `w2v2-aasist.onnx` export in the model repository.
+    Needs only onnxruntime (`pip install acrlab[spoof]`): no fairseq, no
+    torch, no separate XLS-R base weights.
+
+    NOT RUN against the real export. Input and output names are read from
+    the model, and both plausible output layouts are handled, but the first
+    real run should check a few clips against the PyTorch path or the
+    reference scores published in the model repository.
     """
-    repo_dir = str(Path(repo_dir).resolve())
-    if not (Path(repo_dir) / "w2v2_aasist.py").exists():
-        raise FileNotFoundError(f"no w2v2_aasist.py in {repo_dir}")
-    if repo_dir not in sys.path:
-        sys.path.insert(0, repo_dir)
+    import onnxruntime as ort
+
+    onnx_path = Path(onnx_path)
+    if not onnx_path.exists():
+        raise FileNotFoundError(onnx_path)
+    session = ort.InferenceSession(str(onnx_path), providers=providers or ["CPUExecutionProvider"])
+    model_input = session.get_inputs()[0]
+    fixed_batch = model_input.shape[0] if isinstance(model_input.shape[0], int) else None
+
+    def run(batch: np.ndarray) -> np.ndarray:
+        out = session.run(None, {model_input.name: batch.astype(np.float32)})[0]
+        return _bona_fide_to_spoof(out, len(batch))
+
+    def score(windows: np.ndarray, sr: int) -> np.ndarray:
+        if sr != W2V2_AASIST_SR or windows.shape[1] != W2V2_AASIST_SAMPLES:
+            raise ValueError(
+                f"W2V2-AASIST needs {W2V2_AASIST_SAMPLES} samples at {W2V2_AASIST_SR} Hz, "
+                f"got {windows.shape[1]} at {sr} Hz"
+            )
+        if fixed_batch is None or fixed_batch == len(windows):
+            return run(windows)
+        return np.concatenate([run(windows[i : i + fixed_batch])
+                               for i in range(0, len(windows), fixed_batch)])
+
+    return score
+
+
+def w2v2_aasist_scorer(repo_dir: str | Path) -> ClipScorer:
+    """ClipScorer for the PyTorch wrapper in a local copy of the
+    SpeechAntiSpoofingBenchmarks/W2V2-AASIST repository. This is the
+    reference path and a heavy one: the wrapper imports `speech_spoof_bench`
+    and fairseq 0.12.2 and needs the 3.8 GB `xlsr2_300m.pt` beside it (see
+    the repository's implementation notes). Prefer the ONNX scorer for
+    everyday runs and use this to check it.
+
+    NOT RUN against the real model. The interface was checked by reading
+    the repository: `score_batch` returns logit index 1, bona fide, so the
+    negation here is right. The wiring is tested against a stub. Importing
+    the repository executes its code, so only point this at a copy you trust.
+    """
+    repo = Path(repo_dir).resolve()
+    if not (repo / "w2v2_aasist.py").exists():
+        raise FileNotFoundError(f"no w2v2_aasist.py in {repo}")
+    # The wrapper imports its sibling `_net` by bare name. Evict copies cached
+    # from a different folder, or a second repository would silently reuse
+    # the first one's code.
+    for name in ("w2v2_aasist", "_net"):
+        cached = sys.modules.get(name)
+        cached_file = getattr(cached, "__file__", None)
+        if cached is not None and (cached_file is None or Path(cached_file).resolve().parent != repo):
+            del sys.modules[name]
+    if str(repo) in sys.path:
+        sys.path.remove(str(repo))
+    sys.path.insert(0, str(repo))
     model = importlib.import_module("w2v2_aasist").W2V2AASIST()
     model.load()
 
     def score(windows: np.ndarray, sr: int) -> np.ndarray:
+        if sr != W2V2_AASIST_SR:
+            raise ValueError(f"W2V2-AASIST does not resample; got {sr} Hz, need {W2V2_AASIST_SR}")
         bona_fide = model.score_batch([w for w in windows], [sr] * len(windows))
-        return -np.asarray(bona_fide, dtype=float)  # flip: higher = more synthetic
+        return _bona_fide_to_spoof(bona_fide, len(windows))
 
     return score

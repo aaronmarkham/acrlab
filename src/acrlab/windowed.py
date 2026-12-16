@@ -37,7 +37,7 @@ class Span:
 
 @dataclass
 class WindowedResult:
-    score: float                      # 0.0 when no window had audible content
+    score: float                      # NaN when no window had audible content
     window_scores: np.ndarray
     window_starts_s: np.ndarray
     n_skipped: int = 0                # windows dropped as silent
@@ -98,9 +98,17 @@ class WindowedDetector:
         k = max(1, int(np.ceil(self.top_frac * len(scores))))
         return float(np.sort(scores)[-k:].mean())
 
-    def score(self, audio: Audio, threshold: float | None = None) -> WindowedResult:
-        """Score a track. With a threshold, also return the flagged spans:
-        runs of adjacent windows at or above it, merged."""
+    def score(self, audio: Audio, window_threshold: float | None = None) -> WindowedResult:
+        """Score a track. With a window threshold, also return the flagged
+        spans: runs of adjacent windows scoring above it, merged.
+
+        The window threshold is its own number. Window scores spread wider
+        than their per-track mean, so a threshold calibrated on aggregated
+        track scores flags windows in most genuine tracks.
+
+        A track with no audible window gets a score of NaN, not 0.0: zero is
+        a real value on a logit scale and would pass for a very high or very
+        low score. Callers drop NaN tracks and count them."""
         windows, starts = self.windows(audio)
         n_all = len(windows)
         if n_all and self.min_rms_db is not None:
@@ -108,7 +116,7 @@ class WindowedDetector:
             keep = rms_db >= self.min_rms_db
             windows, starts = windows[keep], starts[keep]
         if len(windows) == 0:
-            return WindowedResult(0.0, np.empty(0), np.empty(0), n_skipped=n_all)
+            return WindowedResult(float("nan"), np.empty(0), np.empty(0), n_skipped=n_all)
         scores = np.concatenate([
             np.asarray(self.clip_scorer(windows[i : i + self.batch_size], self.sr), dtype=float)
             .reshape(-1)
@@ -119,8 +127,8 @@ class WindowedDetector:
                 f"clip scorer returned {len(scores)} scores for {len(windows)} windows"
             )
         result = WindowedResult(self._aggregate(scores), scores, starts, n_all - len(windows))
-        if threshold is not None:
-            result.spans = self._spans(scores, starts, threshold)
+        if window_threshold is not None:
+            result.spans = self._spans(scores, starts, window_threshold)
         return result
 
     def _spans(self, scores: np.ndarray, starts: np.ndarray, threshold: float) -> list[Span]:
@@ -128,7 +136,7 @@ class WindowedDetector:
         spans: list[Span] = []
         previous_flagged = False
         for s, start in zip(scores, starts):
-            flagged = s >= threshold
+            flagged = s > threshold
             if flagged:
                 end = float(start + win_s)
                 # Extend the open span only when the previous scored window was

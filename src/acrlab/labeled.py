@@ -13,14 +13,16 @@ headline number is usually its seen-condition number.
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
+import json
+import math
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 import numpy as np
 
 from .audio import load
-from .degrade import Degradation, default_suite
+from .degrade import Degradation, spoof_suite
 from .evaluate import Row, Scorer
 from .metrics import eer, recall_at_fpr
 from .types import Audio
@@ -35,6 +37,69 @@ class Item:
     path: Path
     positive: bool
     group: str = ""
+
+
+@dataclass
+class LabeledResult:
+    """Per-group tables plus an account of what they do and do not cover."""
+
+    groups: dict[str, list[Row]]
+    n_items: int
+    unreadable: list[tuple[Path, str]] = field(default_factory=list)  # (path, error)
+    unscored: list[Path] = field(default_factory=list)   # no audible window
+    skipped_groups: list[str] = field(default_factory=list)  # lacked a class
+
+    @property
+    def n_used(self) -> int:
+        return self.n_items - len(self.unreadable) - len(self.unscored)
+
+    def coverage(self) -> str:
+        return (
+            f"{self.n_used} of {self.n_items} files scored "
+            f"({len(self.unreadable)} unreadable, {len(self.unscored)} with no audible window)"
+        )
+
+
+class ScoreCache:
+    """Track-level scores on disk, so a rerun does not pay for the model again.
+
+    Keys include the scorer id, the degradation, and the file's path, size
+    and modification time. The id must change whenever anything that
+    affects a score changes (model, aggregate, window settings,
+    preprocessing): cached values are final track scores, not window scores.
+    """
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self._data: dict[str, float | None] = (
+            json.loads(self.path.read_text()) if self.path.exists() else {}
+        )
+        self._dirty = False
+
+    @staticmethod
+    def _key(scorer_id: str, degradation: str, file: Path) -> str:
+        stat = file.stat()
+        return f"{scorer_id}|{degradation}|{file}|{stat.st_size}|{stat.st_mtime_ns}"
+
+    def get(self, scorer_id: str, degradation: str, file: Path) -> float | None:
+        """The cached score (NaN for a cached 'could not score'), or None."""
+        key = self._key(scorer_id, degradation, file)
+        if key not in self._data:
+            return None
+        value = self._data[key]
+        return float("nan") if value is None else float(value)
+
+    def put(self, scorer_id: str, degradation: str, file: Path, score: float) -> None:
+        self._data[self._key(scorer_id, degradation, file)] = (
+            None if math.isnan(score) else float(score)
+        )
+        self._dirty = True
+
+    def save(self) -> None:
+        if self._dirty:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self._data))
+            self._dirty = False
 
 
 def read_manifest(path: str | Path) -> list[Item]:
@@ -62,35 +127,67 @@ def evaluate_labeled(
     suite: dict[str, Degradation] | None = None,
     fpr: float = 0.01,
     loader: Callable[[Path], Audio] = load,
-) -> tuple[dict[str, list[Row]], list[str]]:
-    """Return ({group: rows per degradation}, groups skipped).
+    cache: ScoreCache | None = None,
+    scorer_id: str | None = None,
+) -> LabeledResult:
+    """Score every file once per degradation and tabulate by group.
 
-    Every file is scored once per degradation; groups are slices of those
-    scores. `"all"` is always present. A group is skipped when it lacks
-    positives or negatives, since neither metric is defined for it."""
-    suite = suite or default_suite()
-    positive = np.array([i.positive for i in items])
-    if positive.all() or not positive.any():
-        raise ValueError("the manifest needs at least one positive and one negative item")
-    scores = {name: np.empty(len(items)) for name in suite}
+    The default suite is the short `spoof_suite()`: each row costs a full
+    model pass per file. `"all"` is always reported.
+
+    Left out and listed in the result, never silently:
+    - files the loader cannot read (scraped datasets always have a few);
+    - files with no audible window under any degradation (score NaN);
+    - groups without both a positive and a negative.
+    """
+    suite = suite or spoof_suite()
+    if cache is not None and not scorer_id:
+        raise ValueError("a cache needs a scorer_id that identifies the model and its settings")
+    scores = {name: np.full(len(items), np.nan) for name in suite}
+    unreadable: list[tuple[Path, str]] = []
+    readable = np.ones(len(items), dtype=bool)
     for k, item in enumerate(items):
-        audio = loader(item.path)
+        # Only loading is guarded. An error from the scorer is a bug in the
+        # detector, and should stop the run instead of shrinking the table.
+        try:
+            cached = (
+                {name: cache.get(scorer_id, name, item.path) for name in suite}
+                if cache is not None else dict.fromkeys(suite)
+            )
+            audio = loader(item.path) if any(v is None for v in cached.values()) else None
+        except (OSError, RuntimeError, ValueError) as exc:
+            unreadable.append((item.path, f"{type(exc).__name__}: {exc}"))
+            readable[k] = False
+            continue
         for name, degrade in suite.items():
-            scores[name][k] = scorer(degrade(audio))
+            if cached[name] is None:
+                cached[name] = float(scorer(degrade(audio)))
+                if cache is not None:
+                    cache.put(scorer_id, name, item.path, cached[name])
+            scores[name][k] = cached[name]
+    if cache is not None:
+        cache.save()
 
+    scored = readable & ~np.any([np.isnan(s) for s in scores.values()], axis=0)
+    unscored = [items[k].path for k in np.nonzero(readable & ~scored)[0]]
+    positive = np.array([i.positive for i in items])
     groups = np.array([i.group for i in items])
-    masks = {ALL: np.ones(len(items), dtype=bool)}
-    masks.update({g: groups == g for g in sorted(set(groups) - {""})})
-    results: dict[str, list[Row]] = {}
-    skipped = []
+    masks = {ALL: scored.copy()}
+    masks.update({g: scored & (groups == g) for g in sorted(set(groups) - {""})})
+
+    result = LabeledResult({}, len(items), unreadable, unscored)
     for group, mask in masks.items():
         pos_mask, neg_mask = mask & positive, mask & ~positive
         if not pos_mask.any() or not neg_mask.any():
-            skipped.append(group)
+            result.skipped_groups.append(group)
             continue
-        results[group] = [
+        result.groups[group] = [
             Row(name, eer(s[pos_mask], s[neg_mask]), recall_at_fpr(s[pos_mask], s[neg_mask], fpr),
                 int(pos_mask.sum()), int(neg_mask.sum()))
             for name, s in scores.items()
         ]
-    return results, skipped
+    if ALL not in result.groups:
+        raise ValueError(
+            "no usable positives or no usable negatives to evaluate: " + result.coverage()
+        )
+    return result

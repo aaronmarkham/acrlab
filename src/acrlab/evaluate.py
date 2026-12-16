@@ -53,8 +53,11 @@ def evaluate_detector(
     audio once it has been re-encoded is as broken as one that misses."""
     rows = []
     for name, degrade in (suite or default_suite()).items():
-        pos = np.array([scorer(degrade(a)) for a in positives])
-        neg = np.array([scorer(degrade(a)) for a in negatives])
+        # A scorer returns NaN for audio it could not score (e.g. no audible
+        # window). Those items are left out; n_pos / n_neg show what remains.
+        pos = np.array([scorer(degrade(a)) for a in positives], dtype=float)
+        neg = np.array([scorer(degrade(a)) for a in negatives], dtype=float)
+        pos, neg = pos[~np.isnan(pos)], neg[~np.isnan(neg)]
         rows.append(Row(name, eer(pos, neg), recall_at_fpr(pos, neg, fpr), len(pos), len(neg)))
     return rows
 

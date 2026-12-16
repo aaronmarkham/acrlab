@@ -196,6 +196,22 @@ files, or `q` to quit. Use `--no-interactive` to play each clip once. Playback
 uses `afplay` on macOS, then falls back to `ffplay`; Linux also supports
 `aplay`.
 
+## Stacking transformations
+
+Presets test one edit at a time. A chain stacks them, and a recipe saves
+a chain by name:
+
+```bash
+acrlab audition track.flac --chain pitch=0.5,tempo=1.03   # listen, then tinker at the prompt
+acrlab recipe save pitch-nudge pitch=0.5,tempo=1.03
+acrlab eval-fma --limit 1000 --recipe pitch-nudge          # clean vs the candidate, at scale
+```
+
+At the audition prompt, `c` replaces the chain, `+` adds steps, `-` drops
+the last one and `w` saves a recipe. `acrlab recipe steps` lists the
+twelve available steps. See
+[docs/chains-and-recipes.md](docs/chains-and-recipes.md).
+
 ## Layout
 
 | module | role |
@@ -206,6 +222,7 @@ uses `afplay` on macOS, then falls back to `ffplay`; Linux also supports
 | `windowed.py`, `spoof.py`, `labeled.py` | track-level scoring from clip models, the spoof stage, labelled evaluation |
 | `fma.py` | FMA-small metadata, official splits, decoding, and cache |
 | `degrade.py` | noise, lowpass, clipping, mp3/opus round-trip, speed, tempo, pitch |
+| `chain.py`, `recipes/` | stackable transformations as text, and saved recipes |
 | `metrics.py` | EER, recall at a fixed false-positive rate, mean average precision |
 | `evaluate.py` | robustness harness for fingerprinters and for any scorer |
 | `pipeline.py`, `stages.py` | independent stages returning `Finding`s |

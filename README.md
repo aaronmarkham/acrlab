@@ -223,6 +223,24 @@ A matcher counts as detecting the track only when it ranks the original
 first and above a floor set by unrelated audio. See
 [docs/bench.md](docs/bench.md).
 
+## Samples and attribution
+
+`acrlab attribute` asks which stretches of a track come from which
+catalog recordings, how often, and what share of the track that is:
+
+```bash
+acrlab attribute song.flac --catalog path/to/recordings
+acrlab attribute --benchmark      # plant samples at known places and score what is found
+```
+
+It reports each use with timecodes in the track and in the source,
+repeated uses as loops, and shares under a chosen allocation rule. On the
+planted-sample benchmark it places what it finds within about 0.15 s and
+reported no false segments, but it finds only 65% of 2-second samples
+mixed 6 dB under another recording, and none that are pitched or re-timed.
+[docs/attribution.md](docs/attribution.md) has the full table and the
+limits.
+
 ## Layout
 
 | module | role |
@@ -235,6 +253,7 @@ first and above a floor set by unrelated audio. See
 | `degrade.py` | noise, lowpass, clipping, mp3/opus round-trip, speed, tempo, pitch |
 | `chain.py`, `recipes/` | stackable transformations as text, and saved recipes |
 | `bench.py` | one scoreboard: a transformation against every detector, per track or per set |
+| `attribute.py`, `planted.py` | where catalog audio appears in a track, allocation rules, and the planted-sample benchmark |
 | `metrics.py` | EER, recall at a fixed false-positive rate, mean average precision |
 | `evaluate.py` | robustness harness for fingerprinters and for any scorer |
 | `pipeline.py`, `stages.py` | independent stages returning `Finding`s |

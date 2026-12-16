@@ -39,3 +39,47 @@ def recall_at_fpr(pos: np.ndarray, neg: np.ndarray, fpr: float = 0.01) -> float:
     acceptable false-positive rate is fixed first, and recall follows.
     """
     return float((_finite("positive", pos) > threshold_at_fpr(neg, fpr)).mean())
+
+
+# --- retrieval -------------------------------------------------------------
+
+def _ranked_relevance(sims: np.ndarray, groups: np.ndarray, seed: int):
+    """For each query that has at least one other item in its group, yield
+    the relevance of every other item in ranked order.
+
+    Ties are broken at random (seeded). Breaking them by position would
+    reward or punish a matcher for how the dataset happens to be ordered,
+    and matchers that return 'no evidence' for most items tie a lot."""
+    sims, groups = np.asarray(sims, float), np.asarray(groups)
+    if sims.ndim != 2 or sims.shape[0] != sims.shape[1] or len(groups) != len(sims):
+        raise ValueError("need a square [n, n] similarity matrix and n group labels")
+    if np.isnan(sims).any():
+        raise ValueError("similarities contain NaN")
+    rng = np.random.default_rng(seed)
+    for i in range(len(sims)):
+        others = np.delete(np.arange(len(sims)), i)
+        order = others[np.lexsort((rng.random(len(others)), -sims[i, others]))]
+        relevant = groups[order] == groups[i]
+        if relevant.any():
+            yield relevant
+
+
+def mean_average_precision(sims: np.ndarray, groups: np.ndarray, seed: int = 0) -> float:
+    """Each item queries all the others; items sharing its group label are
+    the right answers. Queries with no other item in their group are skipped."""
+    precisions = [
+        float((np.cumsum(rel) / np.arange(1, len(rel) + 1))[rel].mean())
+        for rel in _ranked_relevance(sims, groups, seed)
+    ]
+    if not precisions:
+        raise ValueError("no query has another item in its group")
+    return float(np.mean(precisions))
+
+
+def mean_rank_of_first_match(sims: np.ndarray, groups: np.ndarray, seed: int = 0) -> float:
+    """Mean rank (1 is best) of the first right answer, same protocol as
+    `mean_average_precision`."""
+    ranks = [int(np.argmax(rel)) + 1 for rel in _ranked_relevance(sims, groups, seed)]
+    if not ranks:
+        raise ValueError("no query has another item in its group")
+    return float(np.mean(ranks))

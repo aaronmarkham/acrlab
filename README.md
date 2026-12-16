@@ -202,13 +202,15 @@ uses `afplay` on macOS, then falls back to `ffplay`; Linux also supports
 |---|---|
 | `fingerprint.py` | Wang-style landmark hashing with an in-memory inverted index |
 | `embedding.py` | segment embeddings, nearest-neighbour search, offset voting |
+| `versionid.py` | chroma baseline, track-level index and evaluation for covers and re-recordings |
+| `windowed.py`, `spoof.py`, `labeled.py` | track-level scoring from clip models, the spoof stage, labelled evaluation |
 | `fma.py` | FMA-small metadata, official splits, decoding, and cache |
 | `degrade.py` | noise, lowpass, clipping, mp3/opus round-trip, speed, tempo, pitch |
-| `metrics.py` | EER, recall at a fixed false-positive rate |
+| `metrics.py` | EER, recall at a fixed false-positive rate, mean average precision |
 | `evaluate.py` | robustness harness for fingerprinters and for any scorer |
 | `pipeline.py`, `stages.py` | independent stages returning `Finding`s |
 | `playback.py` | local WAV export and command-line playback |
-| `synth.py` | deterministic music-like test audio |
+| `synth.py` | deterministic music-like test audio, and compositions rendered as covers |
 | `data/quick_samples` | included public-domain real-music evaluation clips |
 
 ## Stages
@@ -219,6 +221,8 @@ uses `afplay` on macOS, then falls back to `ffplay`; Linux also supports
 | `WatermarkStage` | AudioSeal 0.2.1 | verified on clean and generated-watermark audio |
 | `SyntheticSongStage` | SONICS SpecTTTra, commit `9156ffa` | verified on real, Suno, and Udio songs |
 | `VoiceMatchStage` | SpeechBrain ECAPA 1.1.2 | verified on same- and different-speaker clips |
+| `SpoofStage` | W2V2-AASIST (ONNX) | verified against published scores on 1,000 ASVspoof clips; see [docs/spoof-detection.md](docs/spoof-detection.md) |
+| `VersionStage` | this repo (chroma 2DFTM baseline) | tested on synthetic covers only; see [docs/version-id.md](docs/version-id.md) |
 
 ## Verified model adapters
 
@@ -288,6 +292,24 @@ silence. `VoiceMatchStage` returns cosine similarity to each enrolled,
 L2-normalized ECAPA embedding and flags nothing until the caller supplies a
 domain-calibrated threshold.
 
+## Covers and re-recordings
+
+Fingerprinting matches a recording; version identification matches a
+composition. `acrlab eval-versions --matcher all` puts all three matchers
+through the standard cover-retrieval protocol on synthetic covers, where
+each tune is re-rendered in a new key, at a new tempo, on a new instrument:
+
+| matcher | MAP, clean | MAP, pitch +1 st | MAP, tempo +10% |
+|---|---|---|---|
+| chroma 2DFTM baseline | 0.94 | 0.93 | 0.94 |
+| landmark fingerprint | 0.07 | 0.14 | 0.09 |
+| spectral embedding | 0.12 | 0.18 | 0.13 |
+
+Chance is about 0.11. These are synthetic covers, which change far less
+than real ones do, and no trained model or real cover dataset has been run
+yet. [docs/version-id.md](docs/version-id.md) has the method, the full
+table and how to plug in a model.
+
 ## Catalog scale
 
 `FingerprintIndex` keeps its postings in three int32 arrays sorted by hash
@@ -311,4 +333,5 @@ time and memory on synthetic tracks.
    VoxCeleb, and an AudioSeal-watermarked speech corpus.
 3. Add vocal separation before `VoiceMatchStage` and compare full-mix versus
    separated-vocal speaker scores.
-4. Add a version-ID stage (Discogs-VINet) for covers and re-recordings.
+4. Run the version-ID baseline on Covers80, then wrap a trained model
+   (Discogs-VINet) as a `VersionIndex` embedder and compare.

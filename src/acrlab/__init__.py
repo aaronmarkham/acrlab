@@ -1,5 +1,6 @@
 from .types import Audio, Finding, Stage
-from .fingerprint import FingerprintIndex, LandmarkFingerprinter, Match
+from .embedding import EmbeddingIndex, spectral_embedder
+from .fingerprint import FingerprintIndex, LandmarkFingerprinter, Match, Matcher
 from .pipeline import Pipeline
 
 __all__ = [
@@ -9,5 +10,8 @@ __all__ = [
     "FingerprintIndex",
     "LandmarkFingerprinter",
     "Match",
+    "Matcher",
+    "EmbeddingIndex",
+    "spectral_embedder",
     "Pipeline",
 ]

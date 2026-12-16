@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 from scipy.ndimage import maximum_filter
@@ -21,9 +22,17 @@ from .types import Audio
 @dataclass
 class Match:
     track_id: str
-    score: int          # hashes agreeing on one time offset
+    score: float        # matcher-specific; higher is a stronger match
     offset_s: float     # where the query starts inside the reference
-    coverage: float     # score / hashes in the query
+    coverage: float     # share of the query that supports this match
+
+
+class Matcher(Protocol):
+    """Anything that indexes reference tracks and identifies queries."""
+
+    def add(self, track_id: str, audio: Audio) -> int: ...
+
+    def query(self, audio: Audio, top_k: int = 5) -> list[Match]: ...
 
 
 class LandmarkFingerprinter:

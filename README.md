@@ -212,6 +212,17 @@ the last one and `w` saves a recipe. `acrlab recipe steps` lists the
 twelve available steps. See
 [docs/chains-and-recipes.md](docs/chains-and-recipes.md).
 
+`acrlab bench` then scores a candidate against every detector at once:
+
+```bash
+acrlab bench track.flac --chain speed=1.25       # one track: clean vs after, per detector
+acrlab bench --set path/to/tracks --recipe pitch-nudge
+```
+
+A matcher counts as detecting the track only when it ranks the original
+first and above a floor set by unrelated audio. See
+[docs/bench.md](docs/bench.md).
+
 ## Layout
 
 | module | role |
@@ -223,6 +234,7 @@ twelve available steps. See
 | `fma.py` | FMA-small metadata, official splits, decoding, and cache |
 | `degrade.py` | noise, lowpass, clipping, mp3/opus round-trip, speed, tempo, pitch |
 | `chain.py`, `recipes/` | stackable transformations as text, and saved recipes |
+| `bench.py` | one scoreboard: a transformation against every detector, per track or per set |
 | `metrics.py` | EER, recall at a fixed false-positive rate, mean average precision |
 | `evaluate.py` | robustness harness for fingerprinters and for any scorer |
 | `pipeline.py`, `stages.py` | independent stages returning `Finding`s |

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import random
 import re
@@ -10,6 +11,17 @@ import tempfile
 from pathlib import Path
 
 from .audio import crop, load
+from .bench import (
+    BENCH_SR,
+    DETECTORS,
+    bench_set,
+    bench_track,
+    default_background,
+    format_bench,
+    format_set,
+    load_folder,
+    select_detectors,
+)
 from .chain import (
     Chain,
     ChainError,
@@ -294,6 +306,50 @@ def _audition(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None
                 print("Choose o, d, s, c, +, -, w, or q.")
 
 
+def _bench(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Scoreboard for one candidate transformation, on a track or on a set."""
+    if args.list_detectors:
+        for detector in DETECTORS.values():
+            extra = "" if detector.default else "   (opt-in: needs weights or extras)"
+            print(f"{detector.name:<16}{detector.kind:<10}{detector.summary}{extra}")
+        return
+    candidate = _candidate(args)
+    if candidate is None:
+        parser.error("bench needs --chain or --recipe")
+    name, chain = candidate
+    detectors = select_detectors(args.detectors)
+
+    if args.set:
+        if args.audio:
+            parser.error("give a track or --set, not both")
+        tracks, unreadable = load_folder(args.set, args.limit)
+        for path, error in unreadable:
+            print(f"Skipping unreadable audio {path}: {error}", file=sys.stderr)
+        result = bench_set(tracks, chain, detectors=detectors, duration_s=args.duration,
+                           seed=args.seed, transformation=name)
+        print(json.dumps(result.to_dict(), indent=2) if args.json else format_set(result))
+        return
+
+    if args.audio:
+        source = Path(args.audio)
+        track, track_name = load(source, sr=BENCH_SR), source.name
+    else:
+        source = None
+        track, track_name = make_track(args.seed, duration_s=30.0), f"synthetic-{args.seed}"
+    if args.background:
+        background, unreadable = load_folder(args.background, args.limit, exclude=source)
+        for path, error in unreadable:
+            print(f"Skipping unreadable audio {path}: {error}", file=sys.stderr)
+        if not background:
+            parser.error(f"no readable audio in {args.background}")
+    else:
+        background = default_background(exclude=source)
+    result = bench_track(track, chain, detectors=detectors, background=background,
+                         start_s=args.start, duration_s=args.duration,
+                         track_name=track_name, transformation=name)
+    print(json.dumps(result.to_dict(), indent=2) if args.json else format_bench(result))
+
+
 def _recipe(args: argparse.Namespace) -> None:
     if args.action == "steps":
         print(describe_steps())
@@ -434,6 +490,26 @@ def main(argv: list[str] | None = None) -> None:
         "--no-interactive", action="store_true", help="play each clip once without replay prompts"
     )
 
+    bench = sub.add_parser(
+        "bench", help="score one transformation against every detector"
+    )
+    bench.add_argument("audio", nargs="?", help="track to transform; omit for a synthetic one")
+    bench.add_argument("--chain", help="stacked transformation, e.g. pitch=0.5,tempo=1.03")
+    bench.add_argument("--recipe", help="saved recipe (name or .json path)")
+    bench.add_argument("--recipe-dir", help="recipe folder (default: ACRLAB_RECIPE_DIR or ./recipes)")
+    bench.add_argument("--set", help="folder of tracks: report detection rates instead of one track")
+    bench.add_argument("--limit", type=int, help="most tracks to load from --set or --background")
+    bench.add_argument(
+        "--detectors", default="default",
+        help="comma-separated names, 'default' (no weights needed) or 'all'",
+    )
+    bench.add_argument("--list-detectors", action="store_true", help="list detectors and exit")
+    bench.add_argument("--background", help="folder of other recordings to rank the track against")
+    bench.add_argument("--start", type=float, default=0.0, help="clip start in seconds")
+    bench.add_argument("--duration", type=float, default=10.0, help="clip length in seconds")
+    bench.add_argument("--seed", type=int, default=0, help="clip positions for --set; synthetic track")
+    bench.add_argument("--json", action="store_true", help="machine-readable output")
+
     recipe = sub.add_parser("recipe", help="list, show and save transformation recipes")
     recipe.add_argument("action", choices=("list", "show", "save", "steps"))
     recipe.add_argument("name", nargs="?", help="recipe name (show, save)")
@@ -453,7 +529,12 @@ def main(argv: list[str] | None = None) -> None:
     # calls _report exactly as before.
     candidate = {"suite": suite} if suite is not None else {}
     try:
-        if args.command == "recipe":
+        if args.command == "bench":
+            try:
+                _bench(args, parser)
+            except (ChainError, ValueError, OSError, RuntimeError) as exc:
+                parser.error(str(exc))
+        elif args.command == "recipe":
             if args.action in {"show", "save"} and not args.name:
                 parser.error(f"recipe {args.action} needs a name")
             if args.action == "save" and not args.steps:

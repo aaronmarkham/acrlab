@@ -154,7 +154,7 @@ def default_suite() -> dict[str, Degradation]:
         "noise 10 dB": noise(10),
         "noise 0 dB": noise(0),
         "lowpass 2 kHz": lowpass(2000),
-        "clip 30%": clip(0.3),
+        "hard clipping 30% peak": clip(0.3),
     }
     if codec_available("mp3"):
         suite["mp3 32k"] = codec("mp3", "32k")

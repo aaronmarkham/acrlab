@@ -23,22 +23,37 @@ are left out of the table when it is missing.
 Output of `acrlab demo` (20 synthetic reference tracks, 20 distractors,
 5-second queries):
 
-| degradation | top-1 | EER | recall @ 1% FPR |
-|---|---|---|---|
-| clean | 1.00 | 0.00 | 1.00 |
-| noise 10 dB | 1.00 | 0.00 | 1.00 |
-| noise 0 dB | 1.00 | 0.00 | 1.00 |
-| lowpass 2 kHz | 1.00 | 0.00 | 1.00 |
-| clip 30% | 1.00 | 0.00 | 1.00 |
-| mp3 32k | 1.00 | 0.00 | 1.00 |
-| opus 16k | 1.00 | 0.00 | 1.00 |
-| speed +2% | 1.00 | 0.05 | 0.85 |
-| speed +5% | 0.05 | 0.49 | 0.00 |
-| speed +10% | 0.07 | 0.49 | 0.00 |
-| tempo +5% | 1.00 | 0.06 | 0.85 |
-| tempo +10% | 0.80 | 0.30 | 0.35 |
-| pitch +0.5 st | 0.57 | 0.34 | 0.33 |
-| pitch +1 st | 0.07 | 0.45 | 0.05 |
+```text
+AUDIO FINGERPRINT ROBUSTNESS
+Matcher: landmark · 20 references · 20 distractors · 5s queries
+
+Degradation               Top-1 match        EER ↓  Recall @ 1% FPR ↑  Result
+─────────────────────────────────────────────────────────────────────────────
+Clean                     100% ██████████       0%               100%  ● strong
+Noise · 10 dB             100% ██████████       0%               100%  ● strong
+Noise · 0 dB              100% ██████████       0%               100%  ● strong
+Low-pass · 2 kHz          100% ██████████       0%               100%  ● strong
+Hard clipping · 30% peak  100% ██████████       0%               100%  ● strong
+MP3 · 32 kbps             100% ██████████       0%               100%  ● strong
+Opus · 16 kbps            100% ██████████       0%               100%  ● strong
+Speed · +2%               100% ██████████       5%                85%  ● strong
+Speed · +5%                 5% ▌               49%                 0%  ● broken
+Speed · +10%                8% ▊               49%                 0%  ● broken
+Tempo · +5%               100% ██████████       6%                85%  ● strong
+Tempo · +10%               80% ████████        30%                35%  ● degraded
+Pitch · +0.5 semitone      57% █████▊          34%                32%  ● degraded
+Pitch · +1 semitone         8% ▊               45%                 5%  ● broken
+
+Summary: 9 strong · 2 degraded · 3 broken
+Weakest transformation: Speed · +5%
+```
+
+A strong row has at least 80% top-1 accuracy and recall with no more than 10%
+EER. A degraded row has at least 40% top-1 accuracy, 25% recall, and no more
+than 35% EER. Rows below those thresholds are broken. Interactive terminals
+color these labels; redirected output remains plain. Use
+`acrlab demo --format markdown` to recover the original copyable Markdown
+table.
 
 Landmark fingerprinting shrugs off noise, band-limiting, clipping and
 low-bitrate re-encoding. It degrades under tempo change, which stretches the

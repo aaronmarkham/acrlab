@@ -4,7 +4,13 @@ import pytest
 from acrlab import FingerprintIndex
 from acrlab.audio import crop
 from acrlab.degrade import codec, codec_available, default_suite, identity, noise, pitch, tempo
-from acrlab.evaluate import evaluate_detector, format_table, stage_scorer
+from acrlab.evaluate import (
+    Row,
+    evaluate_detector,
+    format_table,
+    format_terminal_table,
+    stage_scorer,
+)
 from acrlab.stages import FingerprintStage
 from acrlab.synth import make_track
 from acrlab.types import Audio
@@ -68,4 +74,31 @@ def test_stage_scorer_wraps_a_stage():
 
 def test_default_suite_has_new_rows():
     suite = default_suite()
-    assert {"tempo +5%", "pitch +1 st", "speed +5%"} <= set(suite)
+    assert {"tempo +5%", "pitch +1 st", "speed +5%", "hard clipping 30% peak"} <= set(suite)
+    assert "clip 30%" not in suite
+
+
+def test_terminal_table_highlights_strength_and_failure():
+    rows = [
+        Row("clean", 0.0, 1.0, 40, 40, top1=1.0),
+        Row("pitch +0.5 st", 0.34, 0.33, 40, 40, top1=0.57),
+        Row("speed +5%", 0.49, 0.0, 40, 40, top1=0.05),
+    ]
+
+    output = format_terminal_table(rows)
+
+    assert "Clean" in output and "100% ██████████" in output
+    assert "Pitch · +0.5 semitone" in output
+    assert "● strong" in output and "● degraded" in output and "● broken" in output
+    assert "Summary: 1 strong · 1 degraded · 1 broken" in output
+    assert "Weakest transformation: Speed · +5%" in output
+    assert "\033[" not in output
+
+
+def test_terminal_table_omits_identification_column_for_detector():
+    rows = [Row("clean", 0.05, 0.9, 20, 20)]
+
+    output = format_terminal_table(rows, color=True)
+
+    assert "Top-1 match" not in output
+    assert "\033[32m● strong\033[0m" in output

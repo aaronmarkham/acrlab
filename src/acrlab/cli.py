@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from .audio import crop, load
 from .degrade import default_suite
-from .evaluate import evaluate_fingerprinter, format_table
+from .evaluate import evaluate_fingerprinter, format_table, format_terminal_table
 from .embedding import EmbeddingIndex, spectral_embedder
 from .fingerprint import FingerprintIndex
 from .playback import PlaybackUnavailable, play, write_wav
@@ -29,13 +30,31 @@ MATCHERS = {
 }
 
 
-def _report(references, distractors, fpr: float, matcher: str = "landmark") -> None:
+def _report(
+    references,
+    distractors,
+    fpr: float,
+    matcher: str = "landmark",
+    output_format: str = "terminal",
+) -> None:
     index = MATCHERS[matcher]()
     for track_id, audio in references.items():
         index.add(track_id, audio)
     rows = evaluate_fingerprinter(index, references, distractors, fpr=fpr)
-    print(f"{matcher}: {len(references)} reference tracks, {len(distractors)} distractors\n")
-    print(format_table(rows, fpr))
+    if output_format == "markdown":
+        print(f"{matcher}: {len(references)} reference tracks, {len(distractors)} distractors\n")
+        print(format_table(rows, fpr))
+        return
+
+    reference_label = "reference" if len(references) == 1 else "references"
+    distractor_label = "distractor" if len(distractors) == 1 else "distractors"
+    print("AUDIO FINGERPRINT ROBUSTNESS")
+    print(
+        f"Matcher: {matcher} · {len(references)} {reference_label} · "
+        f"{len(distractors)} {distractor_label} · 5s queries\n"
+    )
+    use_color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    print(format_terminal_table(rows, fpr, color=use_color))
 
 
 def _choose_effect(names: list[str]) -> str:
@@ -150,6 +169,13 @@ def main(argv: list[str] | None = None) -> None:
 
     for command in (demo, ev):
         command.add_argument("--matcher", choices=sorted(MATCHERS), default="landmark")
+        command.add_argument(
+            "--format",
+            dest="output_format",
+            choices=("terminal", "markdown"),
+            default="terminal",
+            help="output style (default: terminal)",
+        )
 
     effects = list(default_suite())
     audition = sub.add_parser("audition", help="listen to audio before and after a degradation")
@@ -169,13 +195,14 @@ def main(argv: list[str] | None = None) -> None:
         if args.command == "demo":
             refs = {f"track{i:03d}": make_track(i) for i in range(args.tracks)}
             distractors = [make_track(10_000 + i) for i in range(args.tracks)]
-            _report(refs, distractors, args.fpr, args.matcher)
+            _report(refs, distractors, args.fpr, args.matcher, args.output_format)
         elif args.command == "eval-fp":
             _report(
                 _load_dir(args.references),
                 list(_load_dir(args.distractors).values()),
                 args.fpr,
                 args.matcher,
+                args.output_format,
             )
         else:
             _audition(args, parser)

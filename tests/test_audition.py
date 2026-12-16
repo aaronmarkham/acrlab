@@ -95,3 +95,15 @@ def test_interactive_mode_selects_and_replays(monkeypatch, capsys):
 
     assert played == ["original.wav", "degraded.wav", "original.wav", "degraded.wav"]
     assert "Choose a degradation" in capsys.readouterr().out
+
+
+def test_demo_passes_selected_output_format(monkeypatch):
+    captured = {}
+
+    def capture(_references, _distractors, _fpr, _matcher, output_format):
+        captured["format"] = output_format
+
+    monkeypatch.setattr(cli, "_report", capture)
+    cli.main(["demo", "--tracks", "1", "--format", "markdown"])
+
+    assert captured == {"format": "markdown"}

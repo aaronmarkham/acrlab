@@ -147,6 +147,38 @@ acrlab audition data/current/08-o-tannenbaum.flac \
 `acrlab demo` and `acrlab audition` without an audio path continue to use
 synthetic audio.
 
+## FMA-small evaluation
+
+Download the official FMA-small audio and metadata archives with the setup
+script. It resumes partial downloads, checks the published SHA-1 digests, and
+uses `bsdtar` or 7-Zip because some standard `unzip` versions cannot read the
+archives.
+
+```bash
+python scripts/download_fma.py --data-dir data/fma
+export ACRLAB_FMA_DIR="$(pwd)/data/fma"
+```
+
+Evaluate the official artist-separated splits. Training tracks become indexed
+references, test tracks become unindexed distractors, and validation tracks are
+left out:
+
+```bash
+acrlab eval-fma --limit 20
+acrlab eval-fma --limit 20 --matcher spectral
+acrlab eval-fma --limit 20 --format markdown
+```
+
+`--limit` is the number loaded from each split. Decoded audio is resampled to
+8 kHz and cached under `data/fma/cache/decoded-8000hz`, making repeated runs
+faster. Use `--cache-dir` to put the cache elsewhere. Missing, truncated, or
+undecodable tracks are reported and skipped; the loader continues until it has
+the requested number or exhausts the split. FMA archives, extracted audio, and
+cache files stay outside Git.
+
+Large landmark runs should wait for the packed-index work in issue #3. Small
+subsets work with the current implementation.
+
 ## Auditioning degradations
 
 Use `audition` to hear the same clip before and after a degradation. With no
@@ -171,6 +203,7 @@ uses `afplay` on macOS, then falls back to `ffplay`; Linux also supports
 |---|---|
 | `fingerprint.py` | Wang-style landmark hashing with an in-memory inverted index |
 | `embedding.py` | segment embeddings, nearest-neighbour search, offset voting |
+| `fma.py` | FMA-small metadata, official splits, decoding, and cache |
 | `degrade.py` | noise, lowpass, clipping, mp3/opus round-trip, speed, tempo, pitch |
 | `metrics.py` | EER, recall at a fixed false-positive rate |
 | `evaluate.py` | robustness harness for fingerprinters and for any scorer |

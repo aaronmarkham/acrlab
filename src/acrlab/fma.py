@@ -23,6 +23,22 @@ class FmaTrack:
     track_id: int
     split: str
     path: Path
+    license: str = ""
+
+    @property
+    def permissive(self) -> bool:
+        """True for CC BY, CC BY-SA, CC0 and public-domain tracks: licences
+        without NonCommercial or NoDerivatives terms."""
+        return is_permissive(self.license)
+
+
+_RESTRICTED = ("noncommercial", "non-commercial", "noderiv", "no deriv", "no-deriv")
+_PERMISSIVE = ("attribution", "public domain", "cc0", "zero")
+
+
+def is_permissive(license_text: str) -> bool:
+    text = license_text.lower()
+    return not any(term in text for term in _RESTRICTED) and any(t in text for t in _PERMISSIVE)
 
 
 class FmaDataset:
@@ -36,8 +52,12 @@ class FmaDataset:
         min_duration_s: float = 5.0,
         cache_dir: str | Path | None = None,
         error_stream: TextIO | None = None,
+        permissive_only: bool = False,
     ):
+        """`permissive_only` keeps only tracks whose FMA licence has no
+        NonCommercial or NoDerivatives terms (see `FmaTrack.permissive`)."""
         self.root = Path(root).expanduser()
+        self.permissive_only = permissive_only
         self.metadata_path = self.root / "fma_metadata" / "tracks.csv"
         self.audio_dir = self.root / "fma_small"
         self.sample_rate = sample_rate
@@ -86,9 +106,16 @@ class FmaDataset:
                     "FMA tracks.csv must have the original two-row header with "
                     "('set', 'split') and ('set', 'subset') columns"
                 ) from exc
+            license_column = (
+                columns.index(("track", "license")) if ("track", "license") in columns else None
+            )
+            if self.permissive_only and license_column is None:
+                raise ValueError(
+                    "permissive_only needs the ('track', 'license') column of the original tracks.csv"
+                )
 
             for row in reader:
-                if not row or len(row) <= max(split_column, subset_column):
+                if not row or len(row) <= max(split_column, subset_column, license_column or 0):
                     continue
                 split = row[split_column]
                 if row[subset_column] != "small" or split not in records:
@@ -98,9 +125,13 @@ class FmaDataset:
                 except ValueError:
                     continue
                 padded = f"{track_id:06d}"
-                records[split].append(
-                    FmaTrack(track_id, split, self.audio_dir / padded[:3] / f"{padded}.mp3")
+                track = FmaTrack(
+                    track_id, split, self.audio_dir / padded[:3] / f"{padded}.mp3",
+                    row[license_column] if license_column is not None else "",
                 )
+                if self.permissive_only and not track.permissive:
+                    continue
+                records[split].append(track)
         return records
 
     def records(self, split: str) -> list[FmaTrack]:
@@ -154,14 +185,16 @@ class FmaDataset:
         return audio
 
     def iter_audio(
-        self, split: str, limit: int | None = None, *, seed: int | None = None
+        self, split: str | tuple[str, ...], limit: int | None = None, *, seed: int | None = None
     ) -> Iterator[tuple[str, Audio]]:
-        """Yield usable tracks, continuing past corrupt, missing, or short files."""
+        """Yield usable tracks, continuing past corrupt, missing, or short files.
+        `split` may name several splits, which are pooled before shuffling."""
         self.validate()
         if limit is not None and limit < 1:
             raise ValueError("limit must be greater than zero")
 
-        tracks = self.records(split).copy()
+        splits = (split,) if isinstance(split, str) else tuple(split)
+        tracks = [track for name in splits for track in self.records(name)]
         if seed is not None:
             random.Random(seed).shuffle(tracks)
         yielded = 0

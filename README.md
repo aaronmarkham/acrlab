@@ -87,6 +87,72 @@ callable `(segments [n, samples], sample_rate) -> embeddings [n, dim]`:
 index = EmbeddingIndex(embed=my_model_embed, sr=8000, win_s=1.0, hop_s=0.5)
 ```
 
+## Trained neural fingerprint
+
+`acrlab.neural` wraps LAION's
+[neural audio fingerprint](https://huggingface.co/laion/neural-audio-fingerprint)
+(Apache-2.0): a transformer that maps each 1-second window of 16 kHz audio to
+a 128-d unit vector, trained contrastively to survive re-encoding, filtering,
+reverb, mixing and speed changes of up to 3%. The architecture is vendored in
+`_laion_model.py`. The 321 MB weights download once from a pinned revision into
+`~/.cache/acrlab` (or `ACRLAB_MODEL_DIR`) and are checked against their
+published SHA-256 before use.
+
+```bash
+pip install -e ".[neural]"
+acrlab demo --matcher neural
+acrlab eval-fma --permissive-only --limit 1000 --distractors 300 \
+  --distractor-split heldout --matcher neural
+```
+
+```python
+from acrlab.neural import laion_index
+index = laion_index()   # EmbeddingIndex: 1 s windows, 0.25 s reference hop, 0.5 s query hop
+```
+
+### At catalog scale
+
+1,000 FMA-small training tracks are indexed. 300 tracks from the test and
+validation splits (artist-disjoint from training) are the unindexed
+distractors. Only tracks licensed CC BY, CC BY-SA, CC0 or public domain are
+used (`--permissive-only`: 1,374 of FMA-small's 8,000). Each track gives two
+5-second queries, so 2,000 positives and 600 negatives per row. Cells are
+top-1 / recall at 1% FPR.
+
+| degradation | landmark | spectral (untrained) | neural (LAION) |
+|---|---:|---:|---:|
+| clean | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
+| noise 10 dB | 0.99 / 0.99 | 0.95 / 0.91 | **1.00 / 1.00** |
+| noise 0 dB | 0.94 / 0.84 | 0.19 / 0.11 | **1.00 / 1.00** |
+| low-pass 2 kHz | **1.00 / 1.00** | 0.27 / 0.21 | 0.99 / 0.99 |
+| hard clipping, 30% peak | 0.99 / 0.99 | 0.99 / 0.99 | 0.99 / 1.00 |
+| MP3 32 kbps | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
+| Opus 16 kbps | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
+| speed +2% | 0.75 / 0.39 | 1.00 / 1.00 | 1.00 / 1.00 |
+| speed +5% | 0.01 / 0.01 | 1.00 / 0.98 | **1.00 / 1.00** |
+| speed +10% | 0.01 / 0.01 | **0.94** / 0.44 | 0.79 / **0.57** |
+| tempo +5% | 0.99 / 0.95 | 1.00 / 0.99 | 1.00 / 1.00 |
+| tempo +10% | 0.85 / 0.45 | 1.00 / 0.86 | **1.00 / 1.00** |
+| pitch +0.5 semitone | 0.10 / 0.02 | 1.00 / 1.00 | 1.00 / 1.00 |
+| pitch +1 semitone | 0.02 / 0.01 | **1.00 / 0.99** | 0.97 / 0.94 |
+
+Three things show up that the 20-track synthetic demo hides:
+
+- **The untrained spectral embedding stops being specific at scale.** It
+  matched the neural model on small catalogs. At 1,000 tracks it falls to 0.19
+  top-1 under 0 dB noise and 0.27 under a 2 kHz low-pass, because coarse band
+  energies of different songs start to look alike.
+- **The trained model fixes the landmark matcher's failures** under speed,
+  tempo and pitch change, and holds up under heavy noise, with no row below
+  0.97 top-1 except speed +10%.
+- **Speed +10% is outside its training range** (±3%), and that is its weakest
+  row: 0.79 top-1, 0.57 recall.
+
+Cost on CPU (32-core aarch64, no GPU): the neural run took 106 minutes, against
+21 to 22 minutes for the other two, each run including decoding all 1,300
+tracks. The model is an 80M-parameter transformer applied to every 1-second
+window; a GPU or a smaller query budget is the way to go larger.
+
 ## Evaluating any detector
 
 `evaluate_detector` takes anything that maps audio to a score:
@@ -152,7 +218,8 @@ synthetic audio.
 Download the official FMA-small audio and metadata archives with the setup
 script. It resumes partial downloads, checks the published SHA-1 digests, and
 uses `bsdtar` or 7-Zip because some standard `unzip` versions cannot read the
-archives.
+archives. Without either, Python's `zipfile` reads them too:
+`python -c "import zipfile; zipfile.ZipFile('data/fma/fma_small.zip').extractall('data/fma')"`.
 
 ```bash
 python scripts/download_fma.py --data-dir data/fma
@@ -169,7 +236,12 @@ acrlab eval-fma --limit 20 --matcher spectral
 acrlab eval-fma --limit 20 --seed 7 --format markdown
 ```
 
-`--limit` is the number loaded from each split. `--seed` deterministically
+`--limit` is the number of indexed training tracks; `--distractors` (default:
+the same number) sets the unindexed ones, drawn from `test` or, with
+`--distractor-split heldout`, from test plus validation. `--permissive-only`
+keeps only tracks whose FMA licence has no NonCommercial or NoDerivatives terms.
+The neural matcher decodes at 16 kHz, the others at 8 kHz (`--sample-rate`
+overrides). `--seed` deterministically
 shuffles each official split before applying that limit, so small runs sample
 across the catalog instead of taking the lowest track IDs. Decoded audio is
 resampled to 8 kHz and cached under `data/fma/cache/decoded-8000hz`, making
@@ -202,6 +274,7 @@ uses `afplay` on macOS, then falls back to `ffplay`; Linux also supports
 |---|---|
 | `fingerprint.py` | Wang-style landmark hashing with an in-memory inverted index |
 | `embedding.py` | segment embeddings, nearest-neighbour search, offset voting |
+| `neural.py`, `_laion_model.py` | trained LAION fingerprint as an `EmbeddingIndex` embedder |
 | `fma.py` | FMA-small metadata, official splits, decoding, and cache |
 | `degrade.py` | noise, lowpass, clipping, mp3/opus round-trip, speed, tempo, pitch |
 | `metrics.py` | EER, recall at a fixed false-positive rate |
@@ -304,9 +377,8 @@ time and memory on synthetic tracks.
 
 ## Next steps
 
-1. Wrap a trained fingerprinting model (neural-audio-fp or a PyTorch port)
-   as an `embed` callable for `EmbeddingIndex`, and rerun the harness on a
-   real catalog large enough to test specificity.
+1. Add an approximate nearest-neighbour backend (FAISS) to `EmbeddingIndex`
+   and run the neural matcher on the full permissive FMA set and beyond.
 2. Expand the adapter smoke tests into benchmark-sized evaluations on SONICS,
    VoxCeleb, and an AudioSeal-watermarked speech corpus.
 3. Add vocal separation before `VoiceMatchStage` and compare full-mix versus

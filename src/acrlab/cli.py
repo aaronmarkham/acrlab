@@ -61,6 +61,7 @@ def _load_dataset(path: str | Path, tracks: int, seed: int) -> tuple[dict[str, A
 MATCHERS = {
     "landmark": FingerprintIndex,
     "spectral": lambda: EmbeddingIndex(spectral_embedder(), hop_s=0.125, query_stride=4),
+    "neural": lambda: __import__("acrlab.neural", fromlist=["laion_index"]).laion_index(),
 }
 
 
@@ -221,7 +222,22 @@ def main(argv: list[str] | None = None) -> None:
         default=os.environ.get("ACRLAB_FMA_DIR", "data/fma"),
         help="FMA root (default: ACRLAB_FMA_DIR or data/fma)",
     )
-    fma.add_argument("--limit", type=int, default=20, help="tracks per split")
+    fma.add_argument("--limit", type=int, default=20, help="indexed training tracks")
+    fma.add_argument(
+        "--distractors", type=int, help="unindexed distractor tracks (default: --limit)"
+    )
+    fma.add_argument(
+        "--distractor-split", choices=("test", "heldout"), default="test",
+        help="test split only, or test plus validation (both artist-disjoint from training)",
+    )
+    fma.add_argument(
+        "--permissive-only", action="store_true",
+        help="only tracks licensed CC BY, CC BY-SA, CC0 or public domain (no NC/ND)",
+    )
+    fma.add_argument(
+        "--sample-rate", type=int,
+        help="decode rate (default: 16000 for the neural matcher, else 8000)",
+    )
     fma.add_argument("--seed", type=int, default=0, help="deterministic split shuffle")
     fma.add_argument("--cache-dir", help="decoded-audio cache override")
     fma.add_argument("--fpr", type=float, default=0.01)
@@ -281,17 +297,23 @@ def main(argv: list[str] | None = None) -> None:
             )
         elif args.command == "eval-fma":
             try:
-                fma_dataset = FmaDataset(args.data_dir, cache_dir=args.cache_dir)
+                sample_rate = args.sample_rate or (16000 if args.matcher == "neural" else 8000)
+                n_distractors = args.distractors or args.limit
+                options = {"sample_rate": sample_rate}
+                if args.permissive_only:
+                    options["permissive_only"] = True
+                fma_dataset = FmaDataset(args.data_dir, cache_dir=args.cache_dir, **options)
                 references = dict(
                     fma_dataset.iter_audio("training", args.limit, seed=args.seed)
                 )
+                distractor_splits = "test" if args.distractor_split == "test" else ("test", "validation")
                 test_tracks = list(
-                    fma_dataset.iter_audio("test", args.limit, seed=args.seed)
+                    fma_dataset.iter_audio(distractor_splits, n_distractors, seed=args.seed)
                 )
-                if len(references) < args.limit or len(test_tracks) < args.limit:
+                if len(references) < args.limit or len(test_tracks) < n_distractors:
                     raise ValueError(
                         f"only loaded {len(references)} training and {len(test_tracks)} "
-                        f"test tracks; requested {args.limit} of each"
+                        f"distractor tracks; requested {args.limit} and {n_distractors}"
                     )
             except (RuntimeError, ValueError) as exc:
                 parser.error(str(exc))

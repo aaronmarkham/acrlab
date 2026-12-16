@@ -12,6 +12,7 @@ from pathlib import Path
 from .audio import crop, load
 from .degrade import default_suite
 from .evaluate import evaluate_fingerprinter, format_table, format_terminal_table
+from .fma import FmaDataset
 from .embedding import EmbeddingIndex, spectral_embedder
 from .fingerprint import FingerprintIndex
 from .playback import PlaybackUnavailable, play, write_wav
@@ -214,7 +215,18 @@ def main(argv: list[str] | None = None) -> None:
     dataset.add_argument("--seed", type=int, default=0, help="deterministic split seed")
     dataset.add_argument("--fpr", type=float, default=0.01)
 
-    for command in (demo, ev, dataset):
+    fma = sub.add_parser("eval-fma", help="evaluate official FMA-small train/test splits")
+    fma.add_argument(
+        "--data-dir",
+        default=os.environ.get("ACRLAB_FMA_DIR", "data/fma"),
+        help="FMA root (default: ACRLAB_FMA_DIR or data/fma)",
+    )
+    fma.add_argument("--limit", type=int, default=20, help="tracks per split")
+    fma.add_argument("--seed", type=int, default=0, help="deterministic split shuffle")
+    fma.add_argument("--cache-dir", help="decoded-audio cache override")
+    fma.add_argument("--fpr", type=float, default=0.01)
+
+    for command in (demo, ev, dataset, fma):
         command.add_argument("--matcher", choices=sorted(MATCHERS), default="landmark")
         command.add_argument(
             "--format",
@@ -263,6 +275,29 @@ def main(argv: list[str] | None = None) -> None:
             _report(
                 references,
                 distractors,
+                args.fpr,
+                args.matcher,
+                args.output_format,
+            )
+        elif args.command == "eval-fma":
+            try:
+                fma_dataset = FmaDataset(args.data_dir, cache_dir=args.cache_dir)
+                references = dict(
+                    fma_dataset.iter_audio("training", args.limit, seed=args.seed)
+                )
+                test_tracks = list(
+                    fma_dataset.iter_audio("test", args.limit, seed=args.seed)
+                )
+                if len(references) < args.limit or len(test_tracks) < args.limit:
+                    raise ValueError(
+                        f"only loaded {len(references)} training and {len(test_tracks)} "
+                        f"test tracks; requested {args.limit} of each"
+                    )
+            except (RuntimeError, ValueError) as exc:
+                parser.error(str(exc))
+            _report(
+                references,
+                [audio for _track_id, audio in test_tracks],
                 args.fpr,
                 args.matcher,
                 args.output_format,

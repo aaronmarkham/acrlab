@@ -10,9 +10,9 @@ requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "scipy>=1.10", "soundfile>=0.12"]
 
 [project.optional-dependencies]
-watermark = ["audioseal", "torch"]
-synthetic = ["torch", "sonics @ git+https://github.com/awsaf49/sonics.git"]
-voice = ["speechbrain", "torch"]
+watermark = ["audioseal>=0.2.1,<0.3", "torch>=2.4"]
+synthetic = ["torch>=2.4", "sonics @ git+https://github.com/awsaf49/sonics.git@9156ffad151f797c71556923c4a02fa01fa8fc91"]
+voice = ["speechbrain>=1.1.2,<2", "torch>=2.4"]
 spoof = ["onnxruntime"]
 dev = ["pytest"]
 

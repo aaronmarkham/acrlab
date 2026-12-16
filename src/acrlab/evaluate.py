@@ -12,7 +12,7 @@ import numpy as np
 
 from .audio import crop
 from .degrade import Degradation, default_suite
-from .fingerprint import FingerprintIndex
+from .fingerprint import Matcher
 from .metrics import eer, recall_at_fpr
 from .types import Audio, Stage
 
@@ -65,7 +65,7 @@ def _random_crop(audio: Audio, seconds: float, rng: np.random.Generator) -> Audi
 
 
 def evaluate_fingerprinter(
-    index: FingerprintIndex,
+    index: Matcher,
     references: dict[str, Audio],
     distractors: list[Audio],
     suite: dict[str, Degradation] | None = None,
@@ -76,7 +76,7 @@ def evaluate_fingerprinter(
 ) -> list[Row]:
     """Positives are degraded crops of indexed tracks; negatives are degraded
     crops of tracks that are not in the index. The score is the best match's
-    aligned-hash count, so a wrong-track match still counts against top1."""
+    score, so a wrong-track match still counts against top1."""
     rows = []
     for name, degrade in (suite or default_suite()).items():
         rng = np.random.default_rng(seed)

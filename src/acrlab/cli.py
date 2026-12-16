@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .audio import load
 from .evaluate import evaluate_fingerprinter, format_table
+from .embedding import EmbeddingIndex, spectral_embedder
 from .fingerprint import FingerprintIndex
 from .synth import make_track
 
@@ -16,12 +17,18 @@ def _load_dir(path: str) -> dict[str, object]:
     return {p.stem: load(p) for p in files}
 
 
-def _report(references, distractors, fpr: float) -> None:
-    index = FingerprintIndex()
+MATCHERS = {
+    "landmark": FingerprintIndex,
+    "spectral": lambda: EmbeddingIndex(spectral_embedder(), hop_s=0.125, query_stride=4),
+}
+
+
+def _report(references, distractors, fpr: float, matcher: str = "landmark") -> None:
+    index = MATCHERS[matcher]()
     for track_id, audio in references.items():
         index.add(track_id, audio)
     rows = evaluate_fingerprinter(index, references, distractors, fpr=fpr)
-    print(f"{len(references)} reference tracks, {len(distractors)} distractors\n")
+    print(f"{matcher}: {len(references)} reference tracks, {len(distractors)} distractors\n")
     print(format_table(rows, fpr))
 
 
@@ -38,13 +45,17 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument("distractors", help="directory of tracks NOT in the index")
     ev.add_argument("--fpr", type=float, default=0.01)
 
+    for p in (demo, ev):
+        p.add_argument("--matcher", choices=sorted(MATCHERS), default="landmark")
+
     args = parser.parse_args(argv)
     if args.command == "demo":
         refs = {f"track{i:03d}": make_track(i) for i in range(args.tracks)}
         distractors = [make_track(10_000 + i) for i in range(args.tracks)]
-        _report(refs, distractors, args.fpr)
+        _report(refs, distractors, args.fpr, args.matcher)
     else:
-        _report(_load_dir(args.references), list(_load_dir(args.distractors).values()), args.fpr)
+        _report(_load_dir(args.references), list(_load_dir(args.distractors).values()),
+                args.fpr, args.matcher)
 
 
 if __name__ == "__main__":

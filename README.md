@@ -46,6 +46,29 @@ That gap is the reason the field moved to learned embeddings and version
 identification. These numbers come from synthetic tones, so read them for
 the shape, not the values.
 
+## Embedding-based matching
+
+`EmbeddingIndex` is the retrieval half of a neural fingerprinter: segment
+the audio, embed each segment, search nearest neighbours, vote on a
+consistent offset. It has the same `add` / `query` surface as
+`FingerprintIndex`, so the harness scores either:
+
+```bash
+acrlab demo --matcher spectral
+```
+
+`spectral_embedder` is an untrained stand-in so this runs without weights.
+On the 20-track synthetic demo it holds top-1 at 1.00 through pitch +1
+semitone and tempo +10%, where the landmark matcher drops to 0.07 and 0.80,
+and gives ground at 0 dB noise (0.97) and speed +10% (0.88). Its coarse
+bands buy that tolerance by giving up specificity, which a 20-track catalog
+does not punish and a real one would. To plug in a trained model, pass any
+callable `(segments [n, samples], sample_rate) -> embeddings [n, dim]`:
+
+```python
+index = EmbeddingIndex(embed=my_model_embed, sr=8000, win_s=1.0, hop_s=0.5)
+```
+
 ## Evaluating any detector
 
 `evaluate_detector` takes anything that maps audio to a score:
@@ -65,6 +88,7 @@ detector that starts flagging legitimate audio once it has been re-encoded.
 | module | role |
 |---|---|
 | `fingerprint.py` | Wang-style landmark hashing with an in-memory inverted index |
+| `embedding.py` | segment embeddings, nearest-neighbour search, offset voting |
 | `degrade.py` | noise, lowpass, clipping, mp3/opus round-trip, speed, tempo, pitch |
 | `metrics.py` | EER, recall at a fixed false-positive rate |
 | `evaluate.py` | robustness harness for fingerprinters and for any scorer |
@@ -82,9 +106,9 @@ detector that starts flagging legitimate audio once it has been re-encoded.
 
 ## Next steps
 
-1. Swap in a neural fingerprinter (neural-audio-fp) behind the same
-   `add` / `query` interface and rerun the harness against the speed,
-   tempo and pitch rows.
+1. Wrap a trained fingerprinting model (neural-audio-fp or a PyTorch port)
+   as an `embed` callable for `EmbeddingIndex`, and rerun the harness on a
+   real catalog large enough to test specificity.
 2. Add a spoof stage (W2V2-AASIST) and evaluate on SingFake or CtrSVDD,
    with and without Demucs vocal separation.
 3. Run and verify the three model-backed adapters, then put each through

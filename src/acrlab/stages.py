@@ -10,16 +10,18 @@ from __future__ import annotations
 import numpy as np
 
 from .audio import resample
-from .fingerprint import FingerprintIndex
+from .fingerprint import Matcher
 from .types import Audio, Finding
 
 
 class FingerprintStage:
-    """Exact-match against a reference catalog."""
+    """Match against a reference catalog. `min_score` is on the matcher's
+    own scale: aligned hashes for FingerprintIndex, mean cosine similarity
+    for EmbeddingIndex. Set it from the eval harness, not by eye."""
 
     name = "fingerprint"
 
-    def __init__(self, index: FingerprintIndex, min_score: int = 20):
+    def __init__(self, index: Matcher, min_score: float = 20):
         self.index, self.min_score = index, min_score
 
     def run(self, audio: Audio) -> list[Finding]:

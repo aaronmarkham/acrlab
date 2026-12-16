@@ -69,6 +69,11 @@ class SpoofStage:
         scores. With `aggregate="max"` the two coincide, so it defaults to
         `threshold` there and to no spans otherwise.
 
+        A flagged track can have no spans. Under "mean" or "top_k" a track
+        is flagged when its windows are moderately high throughout, without
+        any single window clearing the stricter window threshold. That
+        means the evidence is spread across the track, not missing.
+
         `preprocess` runs before windowing. For music, pass a vocal
         separator: a detector trained on speech should hear the voice, not
         the backing track, and silent stretches of the stem are skipped."""
@@ -148,8 +153,9 @@ class SpoofStage:
                     "n_windows": result.n_windows,
                     "n_skipped_silent": result.n_skipped,
                     "window_scores": result.window_scores.tolist(),
-                    # Spans locate the evidence for a flag. An unflagged track
-                    # reports none, whatever its individual windows did.
+                    # Spans locate concentrated evidence for a flag. An
+                    # unflagged track reports none, whatever its windows did.
+                    # A flagged track may also report none: see __init__.
                     "spans": [(s.start_s, s.end_s, s.score) for s in result.spans]
                     if flagged else [],
                 },
@@ -190,10 +196,12 @@ def w2v2_aasist_onnx_scorer(onnx_path: str | Path, providers: list[str] | None =
     Needs only onnxruntime (`pip install acrlab[spoof]`): no fairseq, no
     torch, no separate XLS-R base weights.
 
-    NOT RUN against the real export. Input and output names are read from
-    the model, and both plausible output layouts are handled, but the first
-    real run should check a few clips against the PyTorch path or the
-    reference scores published in the model repository.
+    Verified against the real export (repository revision 28cd183): input
+    `wav [batch, 64600]`, output `logits [batch, 2]`. On 1,000 ASVspoof 2019
+    LA test clips its scores matched the published PyTorch scores with
+    correlation 0.999999, every sign in agreement, and a largest absolute
+    difference of 0.20 on logits of about +-6. `scripts/check_w2v2_aasist.py`
+    repeats that check. Compare with a tolerance, never for equality.
     """
     import onnxruntime as ort
 
@@ -228,7 +236,8 @@ def w2v2_aasist_scorer(repo_dir: str | Path) -> ClipScorer:
     reference path and a heavy one: the wrapper imports `speech_spoof_bench`
     and fairseq 0.12.2 and needs the 3.8 GB `xlsr2_300m.pt` beside it (see
     the repository's implementation notes). Prefer the ONNX scorer for
-    everyday runs and use this to check it.
+    everyday runs; its agreement with the published PyTorch scores makes
+    this path optional.
 
     NOT RUN against the real model. The interface was checked by reading
     the repository: `score_batch` returns logit index 1, bona fide, so the

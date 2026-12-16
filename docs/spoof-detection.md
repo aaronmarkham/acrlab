@@ -11,17 +11,26 @@ finding. It is built from three pieces that are useful on their own:
 
 ## What has and has not been run
 
-Everything except the real model has tests: windowing, aggregation, silence
-handling, span localisation, calibration, the labelled evaluation and its
-cache, and both adapters (the PyTorch one against a stub with the wrapper's
-interface, the ONNX one against a toy ONNX model with the real input shape).
-
-The W2V2-AASIST model itself has **not** been run through this code. Its
-interface was confirmed by reading the
+**The ONNX path is verified against the real model.** On 1,000 ASVspoof 2019
+LA test clips (500 bona fide, 500 spoof), `w2v2_aasist_onnx_scorer` was
+compared with the scores published in the
 [model repository](https://huggingface.co/SpeechAntiSpoofingBenchmarks/W2V2-AASIST):
-input is exactly 64,600 samples at 16 kHz, and `score_batch` returns the
-bona-fide logit, so negating it gives a spoof score. What remains unchecked
-is the ONNX export's output layout and numerical agreement with PyTorch.
+
+| check | result |
+|---|---|
+| ONNX signature | input `wav [batch, 64600]`, output `logits [batch, 2]` |
+| sign | 100% agreement, so negating the bona-fide logit is right |
+| agreement | correlation 0.999999; absolute difference median 9.4e-4, max 0.20 on logits of about +-6 |
+| EER on these clips | 0.20% from this code, 0.20% from the published scores |
+| short clips | 769 of the 1,000 are under one window; the tiling here matches the model's own |
+| CPU cost | 182 ms per window, single process, no GPU (32-core aarch64) |
+
+`scripts/check_w2v2_aasist.py` repeats the check. The export and the
+PyTorch model differ by float error, so it compares with a tolerance.
+
+Not run: the PyTorch path (`w2v2_aasist_scorer`), which the agreement above
+makes optional, and anything on singing data. Everything else has tests
+that need no weights.
 
 ## Using it
 
@@ -111,12 +120,18 @@ can depend on a cue that ordinary processing removes: in the tests, a
 stand-in detector keyed on energy above 5 kHz is perfect on clean audio and
 at chance after a 4 kHz low-pass.
 
+## Planning a run
+
+At 182 ms per window, a 30-second track is about 14 windows at the default
+hop, so about 2.6 s per degradation and about 13 s for the five-row
+`spoof_suite()` on CPU. Use the score cache.
+
+When building a manifest from the ASVspoof 2019 LA parquet files, map the
+labels explicitly: `label` 0 is bona fide and 1 is spoof, and the test
+split is about 89% spoof.
+
 ## Still to do for issue #5
 
-1. Run the ONNX scorer on real audio and confirm its output layout.
-2. Check the adapter exactly: the model repository publishes per-utterance
-   reference scores for ASVspoof 2019 LA and In-the-Wild, computed on the
-   same first-64,600-sample window. Score a few dozen of those files and
-   compare.
-3. Build manifests for SingFake or CtrSVDD and record a results table.
-4. Compare full mix against separated vocals.
+1. Build manifests for SingFake or CtrSVDD and record a results table.
+2. Compare full mix against separated vocals.
+3. Report seen and unseen singers separately.

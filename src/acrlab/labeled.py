@@ -15,6 +15,9 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
+import tempfile
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -67,14 +70,27 @@ class ScoreCache:
     and modification time. The id must change whenever anything that
     affects a score changes (model, aggregate, window settings,
     preprocessing): cached values are final track scores, not window scores.
+
+    Saves replace the file atomically, so a crash mid-save leaves the
+    previous version. A cache file that cannot be parsed is treated as
+    empty, with a warning, instead of stopping the run.
     """
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self._data: dict[str, float | None] = (
-            json.loads(self.path.read_text()) if self.path.exists() else {}
-        )
+        self._data: dict[str, float | None] = {}
         self._dirty = False
+        if self.path.exists():
+            try:
+                data = json.loads(self.path.read_text())
+                if not isinstance(data, dict):
+                    raise ValueError("not a JSON object")
+                self._data = data
+            except (OSError, ValueError) as exc:
+                warnings.warn(f"ignoring unreadable score cache {self.path}: {exc}", stacklevel=2)
+
+    def __len__(self) -> int:
+        return len(self._data)
 
     @staticmethod
     def _key(scorer_id: str, degradation: str, file: Path) -> str:
@@ -96,10 +112,18 @@ class ScoreCache:
         self._dirty = True
 
     def save(self) -> None:
-        if self._dirty:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(self._data))
-            self._dirty = False
+        if not self._dirty:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name, suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w") as out:
+                json.dump(self._data, out)
+            os.replace(tmp, self.path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        self._dirty = False
 
 
 def read_manifest(path: str | Path) -> list[Item]:
@@ -129,6 +153,7 @@ def evaluate_labeled(
     loader: Callable[[Path], Audio] = load,
     cache: ScoreCache | None = None,
     scorer_id: str | None = None,
+    save_every: int = 25,
 ) -> LabeledResult:
     """Score every file once per degradation and tabulate by group.
 
@@ -139,6 +164,10 @@ def evaluate_labeled(
     - files the loader cannot read (scraped datasets always have a few);
     - files with no audible window under any degradation (score NaN);
     - groups without both a positive and a negative.
+
+    With a cache, scores are written every `save_every` files and again
+    when the loop ends for any reason, including Ctrl-C or a scorer error,
+    so an interrupted run resumes where it stopped.
     """
     suite = suite or spoof_suite()
     if cache is not None and not scorer_id:
@@ -146,27 +175,31 @@ def evaluate_labeled(
     scores = {name: np.full(len(items), np.nan) for name in suite}
     unreadable: list[tuple[Path, str]] = []
     readable = np.ones(len(items), dtype=bool)
-    for k, item in enumerate(items):
-        # Only loading is guarded. An error from the scorer is a bug in the
-        # detector, and should stop the run instead of shrinking the table.
-        try:
-            cached = (
-                {name: cache.get(scorer_id, name, item.path) for name in suite}
-                if cache is not None else dict.fromkeys(suite)
-            )
-            audio = loader(item.path) if any(v is None for v in cached.values()) else None
-        except (OSError, RuntimeError, ValueError) as exc:
-            unreadable.append((item.path, f"{type(exc).__name__}: {exc}"))
-            readable[k] = False
-            continue
-        for name, degrade in suite.items():
-            if cached[name] is None:
-                cached[name] = float(scorer(degrade(audio)))
-                if cache is not None:
-                    cache.put(scorer_id, name, item.path, cached[name])
-            scores[name][k] = cached[name]
-    if cache is not None:
-        cache.save()
+    try:
+        for k, item in enumerate(items):
+            # Only loading is guarded. An error from the scorer is a bug in the
+            # detector, and should stop the run instead of shrinking the table.
+            try:
+                cached = (
+                    {name: cache.get(scorer_id, name, item.path) for name in suite}
+                    if cache is not None else dict.fromkeys(suite)
+                )
+                audio = loader(item.path) if any(v is None for v in cached.values()) else None
+            except (OSError, RuntimeError, ValueError) as exc:
+                unreadable.append((item.path, f"{type(exc).__name__}: {exc}"))
+                readable[k] = False
+                continue
+            for name, degrade in suite.items():
+                if cached[name] is None:
+                    cached[name] = float(scorer(degrade(audio)))
+                    if cache is not None:
+                        cache.put(scorer_id, name, item.path, cached[name])
+                scores[name][k] = cached[name]
+            if cache is not None and save_every > 0 and (k + 1) % save_every == 0:
+                cache.save()
+    finally:
+        if cache is not None:
+            cache.save()
 
     scored = readable & ~np.any([np.isnan(s) for s in scores.values()], axis=0)
     unscored = [items[k].path for k in np.nonzero(readable & ~scored)[0]]

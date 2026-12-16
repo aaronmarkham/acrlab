@@ -441,3 +441,125 @@ def test_manifest_errors_are_specific(tmp_path):
     bad.write_text("file,label\na.wav,spoof\n")
     with pytest.raises(ValueError, match="path"):
         read_manifest(bad)
+
+
+# --- cache durability ------------------------------------------------------
+
+def test_interrupted_run_keeps_its_scores(tmp_path):
+    items = read_manifest(write_set(tmp_path))
+    stage = SpoofStage(hf_ratio_scorer, win_s=2.0)
+    cache_path = tmp_path / "scores.json"
+    calls = []
+
+    def interrupted(audio):
+        if len(calls) == 6:
+            raise KeyboardInterrupt
+        calls.append(1)
+        return stage.score(audio)
+
+    with pytest.raises(KeyboardInterrupt):
+        evaluate_labeled(interrupted, items, SUITE, cache=ScoreCache(cache_path),
+                         scorer_id="hf", save_every=1000)
+    assert len(ScoreCache(cache_path)) == 6          # saved on the way out
+
+    def counting(audio):
+        calls.append(1)
+        return stage.score(audio)
+
+    evaluate_labeled(counting, items, SUITE, cache=ScoreCache(cache_path), scorer_id="hf")
+    assert len(calls) == 13 * 2                      # only the missing 20 were scored
+
+
+def test_cache_is_saved_periodically(tmp_path):
+    items = read_manifest(write_set(tmp_path))
+    stage = SpoofStage(hf_ratio_scorer, win_s=2.0)
+    cache_path = tmp_path / "scores.json"
+    seen = []
+
+    def watching(audio):
+        seen.append(len(ScoreCache(cache_path)) if cache_path.exists() else 0)
+        return stage.score(audio)
+
+    evaluate_labeled(watching, items, SUITE, cache=ScoreCache(cache_path),
+                     scorer_id="hf", save_every=4)
+    assert seen[8] == 8 and seen[-1] == 24           # on disk after every 4 files
+
+
+def test_cache_save_is_atomic_and_tolerates_a_corrupt_file(tmp_path, monkeypatch):
+    path = tmp_path / "scores.json"
+    audio_file = tmp_path / "a.wav"
+    sf.write(audio_file, constant(0.1, 1.0), SR)
+    cache = ScoreCache(path)
+    cache.put("id", "clean", audio_file, 1.5)
+    cache.save()
+    good = path.read_text()
+
+    cache.put("id", "noise", audio_file, 2.5)
+    monkeypatch.setattr("acrlab.labeled.json.dump",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        cache.save()
+    monkeypatch.undo()
+    assert path.read_text() == good                  # previous version intact
+    assert [p.name for p in tmp_path.iterdir() if p.suffix == ".tmp"] == []
+
+    path.write_text(good[: len(good) // 2])          # truncated by some other crash
+    with pytest.warns(UserWarning, match="unreadable score cache"):
+        recovered = ScoreCache(path)
+    assert len(recovered) == 0 and recovered.get("id", "clean", audio_file) is None
+
+
+def test_flagged_track_can_have_no_spans():
+    stage = SpoofStage(level_scorer, threshold=0.3, window_threshold=0.8,
+                       aggregate="mean", win_s=1.0, hop_s=1.0)
+    finding = stage.run(Audio(constant(0.5, 6.0), SR))[0]   # every window at 0.5
+    assert finding.flagged and finding.detail["spans"] == []
+
+
+# --- reference-score check script -----------------------------------------
+
+def test_check_script_on_a_synthetic_dataset(tmp_path):
+    """The script's inputs, rebuilt in miniature: an ONNX model, a parquet
+    shard with `audio`, `label` and `notes` columns, and a scores.txt."""
+    pytest.importorskip("onnxruntime")
+    pa = pytest.importorskip("pyarrow")
+    import importlib.util
+    import io
+    import json
+    import pathlib
+
+    import pyarrow.parquet as pq
+
+    spec = importlib.util.spec_from_file_location(
+        "check_w2v2_aasist",
+        pathlib.Path(__file__).parent.parent / "scripts" / "check_w2v2_aasist.py")
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+
+    model = toy_onnx(tmp_path / "m.onnx", "logits", "n")
+    rng = np.random.default_rng(0)
+    rows, lines = [], []
+    for i in range(12):
+        spoof = i % 2
+        level = 0.6 if spoof else 0.1                 # toy model: louder = more synthetic
+        n = 30000 if i < 6 else 70000                 # some shorter than one window
+        samples = (level * np.sign(rng.standard_normal(n))).astype(np.float32)
+        buffer = io.BytesIO()
+        sf.write(buffer, samples, SR, format="WAV", subtype="FLOAT")
+        rows.append({"audio": {"bytes": buffer.getvalue()}, "label": spoof,
+                     "notes": json.dumps({"utterance_id": f"U{i}"})})
+        lines.append(f"U{i} {-level:.6f}")            # published bona-fide logit
+    pq.write_table(pa.Table.from_pylist(rows), tmp_path / "shard.parquet")
+    (tmp_path / "scores.txt").write_text("\n".join(lines) + "\n")
+
+    args = ["--onnx", str(model), "--scores", str(tmp_path / "scores.txt"),
+            "--parquet", str(tmp_path / "shard.parquet"), "--clips", "12"]
+    result = check.compare(*args[1::2][:3], clips=12)
+    assert result["clips"] == 12 and result["tiled_short_clips"] == 6
+    assert result["max_abs_diff"] < 1e-3 and result["sign_agreement"] == 1.0
+    assert result["eer_ours"] == result["eer_published"] == 0.0
+    assert check.main(args) == 0
+
+    (tmp_path / "scores.txt").write_text(                 # wrong sign in the reference
+        "\n".join(f"{uid} {-float(score)}" for uid, score in map(str.split, lines)) + "\n")
+    assert check.main(args) == 1

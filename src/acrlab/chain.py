@@ -19,6 +19,7 @@ import difflib
 import json
 import os
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -32,18 +33,23 @@ from .types import Audio
 
 RECIPE_FORMAT = 1
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_BITRATE = re.compile(r"^\d{1,3}k$")
+_BITRATE = re.compile(r"^(\d{1,3})k$")
+_HIGHPASS_LIMIT = 0.45   # of the sample rate
 
 
 class ChainError(ValueError):
     """A chain or recipe that cannot be parsed, built or found."""
 
 
+class ChainWarning(UserWarning):
+    """A step that has no effect, or a reduced one, at the audio's sample rate."""
+
+
 # --- steps that degrade.py does not have -------------------------------------
 
 def _highpass(cutoff_hz: float) -> Degradation:
     def apply(audio: Audio) -> Audio:
-        cutoff = min(cutoff_hz, 0.45 * audio.sr)
+        cutoff = min(cutoff_hz, _HIGHPASS_LIMIT * audio.sr)
         sos = butter(4, cutoff, btype="high", fs=audio.sr, output="sos")
         return Audio(sosfilt(sos, audio.samples).astype(np.float32), audio.sr)
 
@@ -116,18 +122,22 @@ class StepSpec:
     high: float | None = None
     example: str = ""
     help: str = ""
-
-    @property
-    def numeric(self) -> bool:
-        return self.low is not None
+    numeric: bool = True          # False: the value is a bitrate such as 64k
+    # (value, sample rate) -> why the step does less than it says at that rate, or None
+    limited: Callable[[float, int], str | None] | None = None
 
     def canonical(self, raw: str) -> str:
         """Validate one value and return its canonical text."""
         raw = raw.strip()
         if not self.numeric:
-            if not _BITRATE.match(raw.lower()):
+            match = _BITRATE.match(raw.lower())
+            if not match:
                 raise ChainError(f"{self.name}={raw}: expected a bitrate such as {self.example}")
-            return raw.lower()
+            if not self.low <= int(match.group(1)) <= self.high:
+                raise ChainError(
+                    f"{self.name}={raw}: out of range, {self.low:g}k to {self.high:g}k"
+                )
+            return f"{int(match.group(1))}k"
         try:
             value = float(raw)
         except ValueError:
@@ -142,6 +152,19 @@ class StepSpec:
         return self.build(float(value) if self.numeric else value)
 
 
+def _above_nyquist(value: float, sr: int) -> str | None:
+    return "has no effect" if value >= 0.5 * sr else None
+
+
+def _at_or_above_rate(value: float, sr: int) -> str | None:
+    return "has no effect" if int(round(value)) >= sr else None
+
+
+def _highpass_clamped(value: float, sr: int) -> str | None:
+    limit = _HIGHPASS_LIMIT * sr
+    return f"is clamped to {limit:g} Hz" if value > limit else None
+
+
 STEPS: dict[str, StepSpec] = {
     s.name: s
     for s in (
@@ -149,14 +172,21 @@ STEPS: dict[str, StepSpec] = {
         StepSpec("tempo", degrade.tempo, "x", 0.5, 2.0, "1.04", "change tempo, keep pitch"),
         StepSpec("speed", degrade.speed, "x", 0.5, 2.0, "1.05", "play faster or slower: tempo and pitch together"),
         StepSpec("noise", degrade.noise, "dB SNR", -10, 80, "30", "add white noise at this signal-to-noise ratio"),
-        StepSpec("lowpass", _lowpass, "Hz", 100, 24000, "6000", "remove content above this frequency"),
-        StepSpec("highpass", _highpass, "Hz", 20, 8000, "200", "remove content below this frequency"),
-        StepSpec("bandlimit", _bandlimit, "Hz", 2000, 48000, "11025", "resample down to this rate and back"),
+        StepSpec("lowpass", _lowpass, "Hz", 100, 24000, "6000", "remove content above this frequency",
+                 limited=_above_nyquist),
+        StepSpec("highpass", _highpass, "Hz", 20, 8000, "200", "remove content below this frequency",
+                 limited=_highpass_clamped),
+        StepSpec("bandlimit", _bandlimit, "Hz", 2000, 48000, "11025", "resample down to this rate and back",
+                 limited=_at_or_above_rate),
         StepSpec("clip", degrade.clip, "of peak", 0.01, 1.0, "0.5", "hard-clip at this fraction of the peak"),
         StepSpec("gain", _gain, "dB", -40, 40, "-6", "scale the level"),
         StepSpec("reverb", _reverb, "s RT60", 0.05, 5.0, "0.4", "add a room, 30% wet"),
-        StepSpec("mp3", _codec("mp3"), "bitrate", example="64k", help="MP3 encode and decode (needs ffmpeg)"),
-        StepSpec("opus", _codec("opus"), "bitrate", example="24k", help="Opus encode and decode (needs ffmpeg)"),
+        # Outside these bounds ffmpeg quietly picks a bitrate it supports, so
+        # the audio would not be what the label says.
+        StepSpec("mp3", _codec("mp3"), "bitrate", 8, 320, "64k", "MP3 encode and decode (needs ffmpeg)",
+                 numeric=False),
+        StepSpec("opus", _codec("opus"), "bitrate", 6, 510, "24k", "Opus encode and decode (needs ffmpeg)",
+                 numeric=False),
     )
 }
 
@@ -164,7 +194,8 @@ STEPS: dict[str, StepSpec] = {
 def describe_steps() -> str:
     lines = []
     for spec in STEPS.values():
-        span = f"{spec.low:g} to {spec.high:g} {spec.unit}" if spec.numeric else spec.unit
+        span = (f"{spec.low:g} to {spec.high:g} {spec.unit}" if spec.numeric
+                else f"{spec.low:g}k to {spec.high:g}k")
         lines.append(f"{spec.name + '=' + spec.example:<18}{span:<24}{spec.help}")
     return "\n".join(lines)
 
@@ -188,11 +219,37 @@ class Chain:
             raise ChainError("a chain needs at least one step")
         self.steps = tuple(steps)
         self._functions = [STEPS[s.name].make(s.value) for s in self.steps]
+        self._warned: set[int] = set()
 
     def __call__(self, audio: Audio) -> Audio:
+        if audio.sr not in self._warned:
+            self._warned.add(audio.sr)
+            for message in self.limits(audio.sr):
+                warnings.warn(message, ChainWarning, stacklevel=2)
         for function in self._functions:
             audio = function(audio)
         return audio
+
+    def limits(self, sr: int) -> list[str]:
+        """Steps that do less than they say on audio at this sample rate,
+        one message each. Filters adapt to the rate so that one recipe runs
+        anywhere, and this is what keeps that from being silent."""
+        messages = []
+        for step in self.steps:
+            check = STEPS[step.name].limited
+            reason = check(float(step.value), sr) if check else None
+            if reason:
+                messages.append(f"{step} {reason} at {sr} Hz")
+        return messages
+
+    def is_noop(self, sr: int) -> bool:
+        """True when every step has no effect at this sample rate, so the
+        output equals the input."""
+        return all(
+            (check := STEPS[s.name].limited) is not None
+            and check(float(s.value), sr) == "has no effect"
+            for s in self.steps
+        )
 
     def __str__(self) -> str:
         return ",".join(str(s) for s in self.steps)

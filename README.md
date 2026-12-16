@@ -140,6 +140,20 @@ uses `afplay` on macOS, then falls back to `ffplay`; Linux also supports
 | `SyntheticSongStage` | SONICS SpecTTTra | adapter written from docs, not run |
 | `VoiceMatchStage` | SpeechBrain ECAPA | adapter written from docs, not run |
 
+## Catalog scale
+
+`FingerprintIndex` keeps its postings in three int32 arrays sorted by hash
+(12 bytes per stored hash) and can be written to disk, so a catalog is
+hashed once:
+
+```python
+index.save("catalog.npz")
+index = FingerprintIndex.load("catalog.npz")
+```
+
+`python benchmarks/bench_index.py --tracks 2000` reports build time, query
+time and memory on synthetic tracks.
+
 ## Next steps
 
 1. Wrap a trained fingerprinting model (neural-audio-fp or a PyTorch port)

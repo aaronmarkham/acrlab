@@ -14,13 +14,18 @@ def eer(pos: np.ndarray, neg: np.ndarray) -> float:
     return float((fpr[i] + fnr[i]) / 2)
 
 
+def threshold_at_fpr(neg: np.ndarray, fpr: float = 0.01) -> float:
+    """The loosest threshold that flags at most `fpr` of the negatives, where
+    flagging means `score > threshold`."""
+    neg = np.asarray(neg, float)
+    allowed = int(np.floor(fpr * len(neg)))
+    return float(np.sort(neg)[::-1][allowed]) if allowed < len(neg) else float("-inf")
+
+
 def recall_at_fpr(pos: np.ndarray, neg: np.ndarray, fpr: float = 0.01) -> float:
     """Recall at the loosest threshold whose false-positive rate is <= fpr.
 
     This is the number an enforcement system lives on: at scale the
     acceptable false-positive rate is fixed first, and recall follows.
     """
-    pos, neg = np.asarray(pos, float), np.asarray(neg, float)
-    allowed = int(np.floor(fpr * len(neg)))
-    threshold = np.sort(neg)[::-1][allowed] if allowed < len(neg) else -np.inf
-    return float((pos > threshold).mean())
+    return float((np.asarray(pos, float) > threshold_at_fpr(neg, fpr)).mean())

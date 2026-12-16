@@ -4,4 +4,7 @@ __pycache__/
 .venv/
 dist/
 build/
-/data/
+/data/*
+!/data/current
+!/data/quick_samples/
+!/data/quick_samples/**

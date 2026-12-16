@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import random
 import re
 import shutil
 import sys
@@ -15,13 +16,45 @@ from .embedding import EmbeddingIndex, spectral_embedder
 from .fingerprint import FingerprintIndex
 from .playback import PlaybackUnavailable, play, write_wav
 from .synth import make_track
+from .types import Audio
 
-AUDIO_EXTS = {".wav", ".flac", ".ogg", ".mp3"}
+AUDIO_EXTS = {".wav", ".flac", ".ogg", ".mp3", ".opus", ".m4a", ".aac"}
 
 
 def _load_dir(path: str) -> dict[str, object]:
     files = sorted(p for p in Path(path).rglob("*") if p.suffix.lower() in AUDIO_EXTS)
     return {p.stem: load(p) for p in files}
+
+
+def _load_dataset(path: str | Path, tracks: int, seed: int) -> tuple[dict[str, Audio], list[Audio]]:
+    root = Path(path).expanduser()
+    if not root.is_dir():
+        raise ValueError(f"dataset directory does not exist: {root}")
+    files = sorted(p for p in root.rglob("*") if p.suffix.lower() in AUDIO_EXTS)
+    random.Random(seed).shuffle(files)
+
+    references = {}
+    distractors = []
+    for audio_path in files:
+        try:
+            audio = load(audio_path)
+        except (OSError, RuntimeError) as exc:
+            print(f"Skipping unreadable audio {audio_path}: {exc}", file=sys.stderr)
+            continue
+        if len(references) < tracks:
+            track_id = audio_path.stem
+            if track_id in references:
+                continue
+            references[track_id] = audio
+        elif len(distractors) < tracks:
+            distractors.append(audio)
+        if len(references) == tracks and len(distractors) == tracks:
+            return references, distractors
+
+    raise ValueError(
+        f"dataset contains only {len(references)} usable references and "
+        f"{len(distractors)} usable distractors; requested {tracks} of each"
+    )
 
 
 MATCHERS = {
@@ -167,7 +200,21 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument("distractors", help="directory of tracks NOT in the index")
     ev.add_argument("--fpr", type=float, default=0.01)
 
-    for command in (demo, ev):
+    dataset = sub.add_parser(
+        "eval-dataset", help="evaluate a deterministic split of an audio dataset"
+    )
+    dataset.add_argument(
+        "--data-dir",
+        default=os.environ.get("ACRLAB_DATA_DIR"),
+        help="dataset root (default: ACRLAB_DATA_DIR)",
+    )
+    dataset.add_argument(
+        "--tracks", type=int, default=20, help="references and distractors to load"
+    )
+    dataset.add_argument("--seed", type=int, default=0, help="deterministic split seed")
+    dataset.add_argument("--fpr", type=float, default=0.01)
+
+    for command in (demo, ev, dataset):
         command.add_argument("--matcher", choices=sorted(MATCHERS), default="landmark")
         command.add_argument(
             "--format",
@@ -200,6 +247,22 @@ def main(argv: list[str] | None = None) -> None:
             _report(
                 _load_dir(args.references),
                 list(_load_dir(args.distractors).values()),
+                args.fpr,
+                args.matcher,
+                args.output_format,
+            )
+        elif args.command == "eval-dataset":
+            if not args.data_dir:
+                parser.error("set ACRLAB_DATA_DIR or pass --data-dir")
+            if args.tracks < 1:
+                parser.error("--tracks must be greater than zero")
+            try:
+                references, distractors = _load_dataset(args.data_dir, args.tracks, args.seed)
+            except ValueError as exc:
+                parser.error(str(exc))
+            _report(
+                references,
+                distractors,
                 args.fpr,
                 args.matcher,
                 args.output_format,

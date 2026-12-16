@@ -5,7 +5,8 @@ import pytest
 
 from acrlab import cli
 from acrlab.audio import load
-from acrlab.playback import PlaybackUnavailable, player_command
+from acrlab.playback import PlaybackUnavailable, player_command, write_wav
+from acrlab.synth import make_track
 
 
 def test_player_command_prefers_native_mac_player():
@@ -107,3 +108,33 @@ def test_demo_passes_selected_output_format(monkeypatch):
     cli.main(["demo", "--tracks", "1", "--format", "markdown"])
 
     assert captured == {"format": "markdown"}
+
+
+def test_eval_dataset_uses_environment_root(monkeypatch, tmp_path):
+    for index in range(6):
+        write_wav(tmp_path / "nested" / f"track-{index}.wav", make_track(index, 0.25))
+
+    captured = {}
+
+    def capture(references, distractors, _fpr, matcher, output_format):
+        captured.update(
+            reference_ids=list(references),
+            distractors=len(distractors),
+            matcher=matcher,
+            output_format=output_format,
+        )
+
+    monkeypatch.setenv("ACRLAB_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "_report", capture)
+    cli.main([
+        "eval-dataset", "--tracks", "2", "--seed", "7",
+        "--matcher", "spectral", "--format", "markdown",
+    ])
+
+    expected_references, _ = cli._load_dataset(tmp_path, tracks=2, seed=7)
+    assert captured == {
+        "reference_ids": list(expected_references),
+        "distractors": 2,
+        "matcher": "spectral",
+        "output_format": "markdown",
+    }

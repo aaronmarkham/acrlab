@@ -10,7 +10,8 @@ holds up under evasion-style edits, and adapters for model-backed detectors.
 pip install -e ".[dev]"
 pytest
 acrlab demo                              # synthetic audio, no data needed
-acrlab eval-fp refs/ distractors/        # your own catalog
+acrlab eval-fp refs/ distractors/        # separate real-audio directories
+acrlab eval-dataset --tracks 5           # split ACRLAB_DATA_DIR automatically
 acrlab audition                          # hear a synthetic before/after example
 acrlab audition song.mp3 --effect "pitch +1 st"
 ```
@@ -100,6 +101,52 @@ print(format_table(rows))
 Positives and negatives are both degraded, so the table also catches a
 detector that starts flagging legitimate audio once it has been re-encoded.
 
+## Included real-audio test material
+
+The repository includes ten public-domain music recordings in
+`data/quick_samples`. These are real performances, not synthesized test tones.
+Each file is a 30-second, mono, 16 kHz FLAC excerpt. `data/current` points to
+this set so commands can use a stable path when larger datasets are added.
+[`data/quick_samples/SOURCES.json`](data/quick_samples/SOURCES.json) records the
+Wikimedia Commons source page, original audio URL, credit, public-domain status,
+and excerpt position for every file.
+
+Set the dataset location from the repository root:
+
+```bash
+export ACRLAB_DATA_DIR="$(pwd)/data/current"
+```
+
+`eval-dataset` recursively discovers audio, deterministically shuffles it, and
+uses the requested number of files as references plus the same number as
+unindexed distractors. With ten included recordings, `--tracks 5` uses the
+whole sample set:
+
+```bash
+acrlab eval-dataset --tracks 5
+acrlab eval-dataset --tracks 5 --matcher spectral
+acrlab eval-dataset --tracks 5 --seed 7 --format markdown
+```
+
+Pass `--data-dir data/current` instead of setting the environment variable, or
+point either option at another audio collection. The split is reproducible for
+the same directory, seed, and track count. Unreadable files are reported and
+skipped. The larger FMA download remains outside Git; when available,
+`data/current` can be repointed to its extracted audio directory.
+
+To hear a real recording before and after a degradation, pass a sample path to
+`audition`:
+
+```bash
+acrlab audition data/current/01-anchors-aweigh.flac \
+  --effect "hard clipping 30% peak"
+acrlab audition data/current/08-o-tannenbaum.flac \
+  --effect "pitch +1 st" --start 5 --duration 8
+```
+
+`acrlab demo` and `acrlab audition` without an audio path continue to use
+synthetic audio.
+
 ## Auditioning degradations
 
 Use `audition` to hear the same clip before and after a degradation. With no
@@ -130,6 +177,7 @@ uses `afplay` on macOS, then falls back to `ffplay`; Linux also supports
 | `pipeline.py`, `stages.py` | independent stages returning `Finding`s |
 | `playback.py` | local WAV export and command-line playback |
 | `synth.py` | deterministic music-like test audio |
+| `data/quick_samples` | included public-domain real-music evaluation clips |
 
 ## Stages
 

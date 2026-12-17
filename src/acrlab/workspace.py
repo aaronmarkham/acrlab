@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
+import warnings
 import tempfile
 import threading
 from collections import OrderedDict
+from dataclasses import asdict, dataclass, field
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -25,15 +28,116 @@ import soundfile as sf
 
 from .attribute import ALLOCATION_RULES, SampleFinder, allocate
 from .audio import load
+from .chain import STEPS, ChainError, list_recipes, parse_chain
 from .demosite import RangeHandler, display_name
 from .fingerprint import FingerprintIndex
+from .planted import Plant, plant, score_case
+from .playback import write_wav
 from .types import Audio
 
 PAGE = Path(__file__).parent / "web" / "workspace.html"
 AUDIO_EXTS = {".wav", ".flac", ".ogg", ".mp3", ".opus", ".m4a", ".aac"}
 ANALYSIS_SR = 16_000
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+MAX_JSON_BYTES = 1024 * 1024
 OPENED = "opened/"          # id prefix of files given on the command line or uploaded
+MAX_PLACEMENTS = 32
+MIN_SAMPLE_S = 0.25
+LEVEL_RANGE_DB = (-40.0, 12.0)
+KEEP_BUILT = 10             # built test tracks kept; older ones are removed
+_LAYOUT_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+# --- layouts ---------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Placement:
+    """One use of a sample: `length` seconds of `source` from `start`,
+    mixed into the song at `at`, `level_db` against the song's overall
+    level, after an optional chain of edits."""
+    source: str
+    start: float
+    length: float
+    at: float
+    level_db: float = 0.0
+    chain: str | None = None
+
+
+@dataclass
+class Layout:
+    """A test track as a description: a song and the samples placed in it.
+    Saved as JSON so the same placements can be run on another song."""
+    song: str
+    samples: list[Placement] = field(default_factory=list)
+    name: str = ""
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "song": self.song, "samples": [asdict(p) for p in self.samples]}
+
+    @classmethod
+    def from_dict(cls, data) -> "Layout":
+        """Checks shape and types only; a `Workspace` checks it against its files."""
+        if not isinstance(data, dict) or not isinstance(data.get("song"), str) or not data["song"]:
+            raise ValueError("a layout needs a song")
+        raw = data.get("samples", [])
+        if not isinstance(raw, list):
+            raise ValueError("samples must be a list")
+        if len(raw) > MAX_PLACEMENTS:
+            raise ValueError(f"at most {MAX_PLACEMENTS} samples")
+        samples = []
+        for i, item in enumerate(raw, 1):
+            if not isinstance(item, dict) or not isinstance(item.get("source"), str) or not item["source"]:
+                raise ValueError(f"sample {i} needs a source")
+            numbers = {}
+            for key, default in (("start", None), ("length", None), ("at", None), ("level_db", 0.0)):
+                value = item.get(key, default)
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value):
+                    raise ValueError(f"sample {i}: {key} must be a number")
+                numbers[key] = float(value)
+            chain = item.get("chain")
+            if chain is not None and not isinstance(chain, str):
+                raise ValueError(f"sample {i}: chain must be text")
+            samples.append(Placement(item["source"], chain=(chain or "").strip() or None, **numbers))
+        name = data.get("name", "")
+        return cls(data["song"], samples, name if isinstance(name, str) else "")
+
+
+def layout_dir(directory: str | Path | None = None) -> Path:
+    """`directory`, else `ACRLAB_LAYOUT_DIR`, else `./layouts`."""
+    return Path(directory or os.environ.get("ACRLAB_LAYOUT_DIR") or "layouts").expanduser()
+
+
+def _layout_path(name: str, directory) -> Path:
+    if not isinstance(name, str) or not _LAYOUT_NAME.match(name):
+        raise ValueError("layout name: use lower-case letters, digits, '-' and '_', "
+                         "starting with a letter or digit")
+    return layout_dir(directory) / f"{name}.json"
+
+
+def save_layout(layout: Layout, directory: str | Path | None = None, overwrite: bool = False) -> Path:
+    path = _layout_path(layout.name, directory)
+    if path.exists() and not overwrite:
+        raise ValueError(f"layout {layout.name!r} already exists; pass overwrite to replace it")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(layout.to_dict(), indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def load_layout(name: str, directory: str | Path | None = None) -> Layout:
+    path = _layout_path(name, directory)
+    try:
+        layout = Layout.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    except OSError:
+        raise KeyError(f"no layout named {name!r}") from None
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"layout {name!r} is not valid JSON") from exc
+    layout.name = name
+    return layout
+
+
+def list_layouts(directory: str | Path | None = None) -> list[str]:
+    folder = layout_dir(directory)
+    return sorted(p.stem for p in folder.glob("*.json") if _LAYOUT_NAME.match(p.stem)) if folder.is_dir() else []
 
 
 def fma_labels(root: Path) -> dict[str, dict[str, str]]:
@@ -88,7 +192,8 @@ class Workspace:
     """
 
     def __init__(self, data: str | Path, *, limit: int | None = 200,
-                 opened: list[str | Path] = (), make_finder=None):
+                 opened: list[str | Path] = (), make_finder=None,
+                 layouts: str | Path | None = None):
         self.root = Path(data).expanduser().resolve()
         if not self.root.is_dir():
             raise ValueError(f"not a directory: {self.root}")
@@ -102,6 +207,10 @@ class Workspace:
         self._labels = fma_labels(self.root)
         self._make_finder = make_finder or (lambda catalog: SampleFinder(FingerprintIndex(), catalog))
         self._tmp = tempfile.TemporaryDirectory(prefix="acrlab-workspace-")
+        self.layouts = layouts
+        self._built: list[str] = []               # ids of test tracks made here, oldest first
+        self._built_count = 0
+        self._names: dict[str, str] = {}          # display names that are not the file name
         self._lock = threading.Lock()              # the finder and the caches
         self._audio: OrderedDict[str, Audio] = OrderedDict()   # decoded files not in the catalog
         self._results: dict[str, dict] = {}
@@ -163,7 +272,7 @@ class Workspace:
                 duration = None
             self._info[file_id] = {
                 "id": file_id,
-                "name": label.get("title") or display_name(stem) or stem,
+                "name": self._names.get(file_id) or label.get("title") or display_name(stem) or stem,
                 "artist": label.get("artist"), "genre": label.get("genre"),
                 "folder": Path(file_id).parent.as_posix() if "/" in file_id else "",
                 "duration": duration,
@@ -261,7 +370,13 @@ class Workspace:
         exclude = [file_id] if file_id in finder.catalog else []
         with self._lock:
             report = finder.report(track, exclude=exclude)
-        result = {
+        result = self._result(file_id, track, report)
+        result["excludedSelf"] = bool(exclude)
+        self._results[file_id] = result
+        return result
+
+    def _result(self, file_id: str, track: Audio, report) -> dict:
+        return {
             **self.info(file_id),
             "duration": round(track.duration, 3),
             "peaks": peaks(track),
@@ -278,11 +393,117 @@ class Workspace:
             "attributed": round(float(report.attributed_share), 4),
             "floor": float(report.floor),
             "raisedFloors": {k: float(v) for k, v in report.raised_floors.items()},
-            "excludedSelf": bool(exclude),
+            "excludedSelf": False,
             "refs": {s.reference: self.info(s.reference) for s in report.segments},
         }
+
+    # --- building a test track -------------------------------------------
+
+    def plant(self, layout: Layout) -> dict:
+        """Build the track a layout describes, analyze it, and score the
+        result against what was put in.
+
+        The song is left out of the comparison when it is in the catalog:
+        the question is whether the samples are found, and the song would
+        otherwise be reported across the whole track. Sample sources stay
+        in. A source that is not in the catalog cannot be found at all;
+        that is allowed, and said in `warnings`."""
+        finder = self.finder
+        if finder is None:
+            raise RuntimeError("the catalog is still loading")
+        if not layout.samples:
+            raise ValueError("add at least one sample")
+        if len(layout.samples) > MAX_PLACEMENTS:
+            raise ValueError(f"at most {MAX_PLACEMENTS} samples")
+        song = self.audio(layout.song)
+        sources = {p.source: self.audio(p.source) for p in layout.samples}
+        notes: list[str] = []
+        plants = []
+        for i, p in enumerate(layout.samples, 1):
+            source = sources[p.source]
+            if p.source == layout.song:
+                raise ValueError(f"sample {i} is taken from the song itself")
+            if p.length < MIN_SAMPLE_S:
+                raise ValueError(f"sample {i} is shorter than {MIN_SAMPLE_S} s")
+            if p.start < 0 or p.start + p.length > source.duration + 0.01:
+                raise ValueError(f"sample {i} runs outside its source ({source.duration:.2f} s long)")
+            if not 0 <= p.at < song.duration:
+                raise ValueError(f"sample {i} is placed outside the song ({song.duration:.2f} s long)")
+            if not LEVEL_RANGE_DB[0] <= p.level_db <= LEVEL_RANGE_DB[1]:
+                raise ValueError(f"sample {i}: level must be {LEVEL_RANGE_DB[0]:g} to {LEVEL_RANGE_DB[1]:g} dB")
+            if p.chain:
+                try:
+                    for message in parse_chain(p.chain).limits(ANALYSIS_SR):
+                        notes.append(f"Sample {i}: {message}.")
+                except ChainError as exc:
+                    raise ValueError(f"sample {i}: {exc}") from exc
+            plants.append(Plant(p.source, p.start, p.length, p.at, p.level_db, p.chain))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")     # no-op steps are already in `notes`
+            try:
+                track, truth = plant(song, sources, plants)
+            except (ChainError, RuntimeError, OSError) as exc:
+                raise ValueError(f"could not apply an edit: {exc}") from exc
+
+        with self._lock:
+            self._built_count += 1
+            number = self._built_count
+        path = Path(self._tmp.name) / f"test-{number}.wav"
+        write_wav(path, track)
+        file_id = self.open_file(path, f"test-{number}.wav")
+        self._names[file_id] = f"Test {number}: {self.info(layout.song)['name']}"
+
+        exclude = [layout.song] if layout.song in finder.catalog else []
+        with self._lock:
+            report = finder.report(track, exclude=exclude)
+        score = score_case(report.segments, truth, track.duration)
+
+        def located(t) -> bool:
+            return any(s.reference == t.reference
+                       and min(s.track_end, t.track_end) - max(s.track_start, t.track_start)
+                       >= 0.5 * (t.track_end - t.track_start) for s in report.segments)
+
+        missing = sorted({p.source for p in layout.samples if p.source not in finder.catalog})
+        for source in missing:
+            notes.append(f"{self.info(source)['name']} is not in the catalog, so it cannot be found.")
+        result = self._result(file_id, track, report)
+        for seg, s in zip(result["segments"], report.segments):
+            seg["correct"] = any(t.reference == s.reference
+                                 and min(s.track_end, t.track_end) > max(s.track_start, t.track_start)
+                                 for t in truth)
+        result.update({
+            "planted": [{
+                "ref": t.reference, "start": round(t.track_start, 2), "end": round(t.track_end, 2),
+                "refStart": round(t.ref_start, 2), "refEnd": round(t.ref_end, 2),
+                "found": located(t), "levelDb": p.level_db, "chain": p.chain,
+            } for t, p in zip(truth, layout.samples)],
+            "nPlanted": score.n_truth, "nLocated": score.found, "nFalse": score.false_segments,
+            "trueShare": round(float(score.true_share), 4),
+            "excludedSong": bool(exclude),
+            "warnings": notes,
+            "layout": layout.to_dict(),
+        })
+        result["refs"].update({p.source: self.info(p.source) for p in layout.samples})
         self._results[file_id] = result
+        with self._lock:
+            self._built.append(file_id)
+            while len(self._built) > KEEP_BUILT:
+                old = self._built.pop(0)
+                self._results.pop(old, None)
+                self._info.pop(old, None)
+                self._audio.pop(old, None)
+                self._paths.pop(old).unlink(missing_ok=True)
         return result
+
+    def edits(self) -> dict:
+        """What the page offers for a sample's edit: the steps, and saved recipes."""
+        return {
+            "steps": [{"name": spec.name, "example": f"{spec.name}={spec.example}", "help": spec.help}
+                      for spec in STEPS.values()],
+            "recipes": [{"name": r.name, "chain": str(r.chain), "notes": r.notes} for r in list_recipes()],
+            "layouts": list_layouts(self.layouts),
+            "limits": {"maxSamples": MAX_PLACEMENTS, "minLength": MIN_SAMPLE_S, "level": list(LEVEL_RANGE_DB)},
+        }
 
     def close(self) -> None:
         self._tmp.cleanup()
@@ -354,6 +575,14 @@ class WorkspaceHandler(RangeHandler):
                                                   min(500, max(1, int(first("limit", "100"))))))
             elif url.path == "/api/analyze":
                 self._json(self.workspace.analyze(first("id")))
+            elif url.path == "/api/edits":
+                self._json(self.workspace.edits())
+            elif url.path == "/api/layout":
+                layout = load_layout(first("name"), self.workspace.layouts)
+                ids = [layout.song, *(p.source for p in layout.samples)]
+                known = {i: self.workspace.info(i)["name"] for i in ids if i in self.workspace._paths}
+                self._json({**layout.to_dict(), "names": known,
+                            "missing": sorted(set(ids) - set(known))})
             elif url.path == "/api/peaks":
                 audio = self.workspace.audio(first("id"))
                 self._json({**self.workspace.info(first("id")), "duration": round(audio.duration, 3),
@@ -380,23 +609,47 @@ class WorkspaceHandler(RangeHandler):
             self._json({"error": "missing X-Acrlab header"}, 403)
             return
         url = urlparse(self.path)
-        if url.path != "/api/open":
-            self._json({"error": "no such endpoint"}, 404)
-            return
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if not 0 < length <= MAX_UPLOAD_BYTES:
-            self._json({"error": f"send between 1 byte and {MAX_UPLOAD_BYTES // 2**20} MB"}, 413)
+        if url.path == "/api/open":
+            if not 0 < length <= MAX_UPLOAD_BYTES:
+                self._json({"error": f"send between 1 byte and {MAX_UPLOAD_BYTES // 2**20} MB"}, 413)
+                return
+            name = parse_qs(url.query).get("name", ["audio.wav"])[0]
+            try:
+                file_id = self.workspace.save_upload(name, self.rfile.read(length))
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            self._json(self.workspace.info(file_id))
             return
-        name = parse_qs(url.query).get("name", ["audio.wav"])[0]
+        if url.path not in {"/api/plant", "/api/layouts"}:
+            self._json({"error": "no such endpoint"}, 404)
+            return
+        if not 0 < length <= MAX_JSON_BYTES:
+            self._json({"error": "send a JSON body of at most 1 MB"}, 413)
+            return
         try:
-            file_id = self.workspace.save_upload(name, self.rfile.read(length))
-        except ValueError as exc:
+            body = json.loads(self.rfile.read(length))
+            if url.path == "/api/plant":
+                self._json(self.workspace.plant(Layout.from_dict(body)))
+            else:
+                if not isinstance(body, dict):
+                    raise ValueError("send an object with name and layout")
+                layout = Layout.from_dict(body.get("layout"))
+                layout.name = body.get("name", "")
+                for p in [layout.song, *(q.source for q in layout.samples)]:
+                    self.workspace.path(p)              # only files this workspace knows
+                save_layout(layout, self.workspace.layouts, overwrite=bool(body.get("overwrite")))
+                self._json({"name": layout.name, "layouts": list_layouts(self.workspace.layouts)})
+        except KeyError as exc:
+            self._json({"error": str(exc.args[0])}, 404)
+        except RuntimeError as exc:
+            self._json({"error": str(exc)}, 503)
+        except (ValueError, OSError) as exc:      # JSONDecodeError is a ValueError
             self._json({"error": str(exc)}, 400)
-            return
-        self._json(self.workspace.info(file_id))
 
 
 def make_workspace_server(workspace: Workspace, port: int = 8000) -> ThreadingHTTPServer:

@@ -179,3 +179,163 @@ def test_http_api(workspace):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# --- building a test track ---------------------------------------------------
+
+from acrlab.workspace import Layout, Placement, list_layouts, load_layout, save_layout  # noqa: E402
+
+
+def _layout(**change):
+    sample = {"source": "000001.wav", "start": 5.0, "length": 4.0, "at": 8.0, "level_db": 6.0}
+    sample.update(change)
+    return Layout.from_dict({"song": "sub/000005.wav", "samples": [sample]})
+
+
+def test_plant_builds_scores_and_keeps_a_playable_track(workspace):
+    result = workspace.plant(_layout())
+    assert result["id"].startswith("opened/test-") and result["name"].startswith("Test ")
+    assert workspace.path(result["id"]).is_file() and result["duration"] == 20.0
+    assert (result["nPlanted"], result["nLocated"], result["nFalse"]) == (1, 1, 0)
+    assert result["planted"] == [{"ref": "000001.wav", "start": 8.0, "end": 12.0, "refStart": 5.0, "refEnd": 9.0,
+                                  "found": True, "levelDb": 6.0, "chain": None}]
+    assert result["segments"][0]["correct"] and result["trueShare"] == pytest.approx(0.2)
+    assert not result["excludedSong"] and result["warnings"] == []
+    assert result["layout"]["song"] == "sub/000005.wav"
+    assert workspace.analyze(result["id"]) is result                 # the page can reopen it from the library
+    listed = {item["id"]: item["name"] for item in workspace.library()["items"]}
+    assert listed[result["id"]] == result["name"]
+
+
+def test_plant_leaves_a_catalog_song_out_and_says_what_cannot_be_found(workspace):
+    in_catalog = workspace.plant(Layout.from_dict({"song": "000002.wav", "samples": [
+        {"source": "000001.wav", "start": 5.0, "length": 4.0, "at": 8.0, "level_db": 6.0}]}))
+    assert in_catalog["excludedSong"] and [s["ref"] for s in in_catalog["segments"]] == ["000001.wav"]
+
+    outside = workspace.plant(Layout.from_dict(
+        {"song": "000002.wav", "samples": [{"source": "sub/000005.wav", "start": 2.0, "length": 4.0, "at": 3.0}]}))
+    assert outside["nLocated"] == 0 and any("not in the catalog" in w for w in outside["warnings"])
+
+    edited = workspace.plant(_layout(chain="lowpass=9000,gain=-3"))
+    assert any("lowpass=9000" in w for w in edited["warnings"]) and edited["planted"][0]["chain"] == "lowpass=9000,gain=-3"
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"source": "sub/000005.wav"}, "song itself"),
+    ({"length": 0.1}, "shorter than"),
+    ({"start": 18.0}, "outside its source"),
+    ({"start": -1.0}, "outside its source"),
+    ({"at": 25.0}, "outside the song"),
+    ({"level_db": 40.0}, "level must be"),
+    ({"chain": "nosuch=1"}, "unknown step"),
+])
+def test_plant_refuses_layouts_that_do_not_fit(workspace, change, message):
+    with pytest.raises(ValueError, match=message):
+        workspace.plant(_layout(**change))
+
+
+def test_plant_needs_known_files_and_samples(workspace):
+    with pytest.raises(KeyError):
+        workspace.plant(_layout(source="../secret.wav"))
+    with pytest.raises(ValueError, match="at least one sample"):
+        workspace.plant(Layout("sub/000005.wav"))
+
+
+@pytest.mark.parametrize("data, message", [
+    (None, "needs a song"), ({"song": ""}, "needs a song"), ({"song": "a", "samples": "x"}, "must be a list"),
+    ({"song": "a", "samples": [{}]}, "needs a source"),
+    ({"song": "a", "samples": [{"source": "b", "start": "1", "length": 1, "at": 0}]}, "start must be a number"),
+    ({"song": "a", "samples": [{"source": "b", "start": 1, "length": float("nan"), "at": 0}]}, "length must be a number"),
+    ({"song": "a", "samples": [{"source": "b", "start": 1, "length": 1, "at": True}]}, "at must be a number"),
+    ({"song": "a", "samples": [{"source": "b", "start": 1, "length": 1, "at": 0, "chain": 5}]}, "chain must be text"),
+    ({"song": "a", "samples": [{"source": "b", "start": 1, "length": 1, "at": 0}] * 33}, "at most 32"),
+])
+def test_layout_shape_is_checked(data, message):
+    with pytest.raises(ValueError, match=message):
+        Layout.from_dict(data)
+
+
+def test_layouts_round_trip_and_names_are_safe(tmp_path):
+    layout = Layout("song.wav", [Placement("a.wav", 1.0, 2.0, 3.0, -6.0, "pitch=1")], "hook-test")
+    path = save_layout(layout, tmp_path)
+    assert path == tmp_path / "hook-test.json" and list_layouts(tmp_path) == ["hook-test"]
+    assert load_layout("hook-test", tmp_path) == layout
+    with pytest.raises(ValueError, match="already exists"):
+        save_layout(layout, tmp_path)
+    save_layout(layout, tmp_path, overwrite=True)
+    for bad in ("../escape", "a/b", "", "UPPER", ".hidden", "x" * 80):
+        with pytest.raises(ValueError, match="layout name"):
+            save_layout(Layout("song.wav", name=bad), tmp_path)
+        with pytest.raises(ValueError, match="layout name"):
+            load_layout(bad, tmp_path)
+    with pytest.raises(KeyError):
+        load_layout("missing", tmp_path)
+    (tmp_path / "broken.json").write_text("{")
+    with pytest.raises(ValueError, match="not valid JSON"):
+        load_layout("broken", tmp_path)
+    assert list_layouts(tmp_path / "nowhere") == []
+
+
+def test_only_recent_built_tracks_are_kept(folder, monkeypatch):
+    import acrlab.workspace as module
+    monkeypatch.setattr(module, "KEEP_BUILT", 2)
+    ws = Workspace(folder[0], limit=5)
+    ws.build()
+    try:
+        made = [ws.plant(Layout.from_dict({"song": "000002.wav", "samples": [
+            {"source": "000001.wav", "start": 5.0, "length": 4.0, "at": 8.0}]}))["id"] for _ in range(3)]
+        assert made == ["opened/test-1.wav", "opened/test-2.wav", "opened/test-3.wav"]
+        with pytest.raises(KeyError):
+            ws.path(made[0])
+        assert ws.path(made[1]).is_file() and ws.path(made[2]).is_file()
+        assert [i["id"] for i in ws.library()["items"][:2]] == made[1:]
+    finally:
+        ws.close()
+
+
+def test_builder_http_api(folder, tmp_path):
+    ws = Workspace(folder[0], limit=5, layouts=tmp_path / "layouts")
+    ws.build()
+    server = make_workspace_server(ws, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def call(path, payload=None, headers=None, raw=None):
+        body = raw if raw is not None else (None if payload is None else json.dumps(payload).encode())
+        request = urllib.request.Request(base + path, data=body, method="POST" if body is not None else "GET",
+                                         headers={"X-Acrlab": "1", **(headers or {})} if body is not None else {})
+        try:
+            with urllib.request.urlopen(request) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read())
+
+    layout = {"song": "000002.wav", "samples": [{"source": "000001.wav", "start": 5, "length": 4, "at": 8, "level_db": 6}]}
+    try:
+        status, edits = call("/api/edits")
+        assert status == 200 and len(edits["steps"]) == 12 and edits["layouts"] == []
+        status, result = call("/api/plant", layout)
+        assert status == 200 and result["nLocated"] == 1 and result["id"] == "opened/test-1.wav"
+        assert call("/api/analyze?id=opened/test-1.wav")[1]["planted"][0]["found"]
+
+        assert call("/api/plant", {"song": "000002.wav", "samples": [dict(layout["samples"][0], chain="nosuch=1")]})[0] == 400
+        assert call("/api/plant", dict(layout, song="nope.wav"))[0] == 404
+        assert call("/api/plant", raw=b"{not json")[0] == 400
+        assert call("/api/plant", layout, headers={"X-Acrlab": "0"})[0] == 403
+        assert call("/api/plant", layout, headers={"Sec-Fetch-Site": "cross-site"})[0] == 403
+        assert call("/api/plant", raw=b"x" * (1024 * 1024 + 1))[0] == 413
+
+        assert call("/api/layouts", {"name": "hook-test", "layout": layout}) == (200, {"name": "hook-test", "layouts": ["hook-test"]})
+        assert call("/api/layouts", {"name": "hook-test", "layout": layout})[0] == 400
+        assert call("/api/layouts", {"name": "hook-test", "layout": layout, "overwrite": True})[0] == 200
+        assert call("/api/layouts", {"name": "../x", "layout": layout})[0] == 400
+        assert call("/api/layouts", {"name": "y", "layout": dict(layout, song="../../etc/passwd")})[0] == 404
+        assert sorted(p.name for p in (tmp_path / "layouts").iterdir()) == ["hook-test.json"]
+        status, loaded = call("/api/layout?name=hook-test")
+        assert status == 200 and loaded["samples"][0]["at"] == 8.0 and loaded["missing"] == []
+        assert set(loaded["names"]) == {"000002.wav", "000001.wav"}
+        assert call("/api/layout?name=missing")[0] == 404 and call("/api/layout?name=../x")[0] == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+        ws.close()

@@ -138,3 +138,15 @@ def test_eval_dataset_uses_environment_root(monkeypatch, tmp_path):
         "matcher": "spectral",
         "output_format": "markdown",
     }
+
+
+def test_eval_fp_rejects_empty_audio_directories(tmp_path, capsys):
+    references = tmp_path / "references"
+    distractors = tmp_path / "distractors"
+    references.mkdir()
+    distractors.mkdir()
+
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["eval-fp", str(references), str(distractors)])
+
+    assert f"no supported audio files in {references}" in capsys.readouterr().err

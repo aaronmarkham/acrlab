@@ -56,9 +56,18 @@ from .versionid import (
 AUDIO_EXTS = {".wav", ".flac", ".ogg", ".mp3", ".opus", ".m4a", ".aac"}
 
 
-def _load_dir(path: str) -> dict[str, object]:
-    files = sorted(p for p in Path(path).rglob("*") if p.suffix.lower() in AUDIO_EXTS)
-    return {p.stem: load(p) for p in files}
+def _load_dir(path: str) -> dict[str, Audio]:
+    root = Path(path).expanduser()
+    if not root.is_dir():
+        raise ValueError(f"audio directory does not exist: {root}")
+    files = sorted(
+        item for item in root.rglob("*")
+        if item.is_file() and item.suffix.lower() in AUDIO_EXTS
+    )
+    if not files:
+        supported = ", ".join(sorted(AUDIO_EXTS))
+        raise ValueError(f"no supported audio files in {root} ({supported})")
+    return {audio_path.stem: load(audio_path) for audio_path in files}
 
 
 def _load_dataset(path: str | Path, tracks: int, seed: int) -> tuple[dict[str, Audio], list[Audio]]:
@@ -772,9 +781,14 @@ def main(argv: list[str] | None = None) -> None:
             distractors = [make_track(10_000 + i) for i in range(args.tracks)]
             _report(refs, distractors, args.fpr, args.matcher, args.output_format, **candidate)
         elif args.command == "eval-fp":
+            try:
+                references = _load_dir(args.references)
+                distractors = list(_load_dir(args.distractors).values())
+            except (ValueError, OSError, RuntimeError) as exc:
+                parser.error(str(exc))
             _report(
-                _load_dir(args.references),
-                list(_load_dir(args.distractors).values()),
+                references,
+                distractors,
                 args.fpr,
                 args.matcher,
                 args.output_format,

@@ -51,6 +51,10 @@ def evaluate_detector(
 
     Both sides are degraded: a detector that starts flagging clean-labelled
     audio once it has been re-encoded is as broken as one that misses."""
+    if not positives:
+        raise ValueError("positives are empty; provide at least one positive audio item")
+    if not negatives:
+        raise ValueError("negatives are empty; provide at least one negative audio item")
     rows = []
     for name, degrade in (suite or default_suite()).items():
         # A scorer returns NaN for audio it could not score (e.g. no audible
@@ -58,6 +62,9 @@ def evaluate_detector(
         pos = np.array([scorer(degrade(a)) for a in positives], dtype=float)
         neg = np.array([scorer(degrade(a)) for a in negatives], dtype=float)
         pos, neg = pos[~np.isnan(pos)], neg[~np.isnan(neg)]
+        if len(pos) == 0 or len(neg) == 0:
+            rows.append(Row(name, float("nan"), float("nan"), len(pos), len(neg)))
+            continue
         rows.append(Row(name, eer(pos, neg), recall_at_fpr(pos, neg, fpr), len(pos), len(neg)))
     return rows
 
@@ -80,6 +87,12 @@ def evaluate_fingerprinter(
     """Positives are degraded crops of indexed tracks; negatives are degraded
     crops of tracks that are not in the index. The score is the best match's
     score, so a wrong-track match still counts against top1."""
+    if not references:
+        raise ValueError("references are empty; provide at least one indexed track")
+    if not distractors:
+        raise ValueError("distractors are empty; provide at least one unindexed track")
+    if queries_per_track < 1:
+        raise ValueError("queries_per_track must be greater than zero")
     rows = []
     for name, degrade in (suite or default_suite()).items():
         rng = np.random.default_rng(seed)
@@ -103,20 +116,28 @@ def evaluate_fingerprinter(
 
 
 def format_table(rows: list[Row], fpr: float = 0.01) -> str:
+    def value(number: float) -> str:
+        return f"{number:.2f}" if np.isfinite(number) else "n/a"
+
     with_top1 = any(r.top1 is not None for r in rows)
     cols = ["degradation", *(["top-1"] if with_top1 else []), "EER", f"recall @ {fpr:.0%} FPR"]
     lines = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
     for r in rows:
         cells = [r.degradation]
         if with_top1:
-            cells.append("-" if r.top1 is None else f"{r.top1:.2f}")
-        cells += [f"{r.eer:.2f}", f"{r.recall_at_fpr:.2f}"]
+            cells.append("-" if r.top1 is None else value(r.top1))
+        cells += [value(r.eer), value(r.recall_at_fpr)]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
 
 _FRACTIONAL_BLOCKS = "▏▎▍▌▋▊▉"
-_STATUS_COLORS = {"strong": "\033[32m", "degraded": "\033[33m", "broken": "\033[31m"}
+_STATUS_COLORS = {
+    "strong": "\033[32m",
+    "degraded": "\033[33m",
+    "broken": "\033[31m",
+    "unavailable": "\033[90m",
+}
 
 
 def _display_name(name: str) -> str:
@@ -142,13 +163,24 @@ def _display_name(name: str) -> str:
 
 
 def _bar(value: float, width: int = 10) -> str:
+    if not np.isfinite(value):
+        return " " * width
     units = round(min(max(value, 0.0), 1.0) * width * 8)
     full, remainder = divmod(units, 8)
     partial = _FRACTIONAL_BLOCKS[remainder - 1] if remainder else ""
     return ("█" * full + partial).ljust(width)
 
 
+def _row_available(row: Row) -> bool:
+    values = [row.eer, row.recall_at_fpr]
+    if row.top1 is not None:
+        values.append(row.top1)
+    return bool(np.all(np.isfinite(values)))
+
+
 def _status(row: Row) -> str:
+    if not _row_available(row):
+        return "unavailable"
     top1_strong = row.top1 is None or row.top1 >= 0.8
     top1_degraded = row.top1 is None or row.top1 >= 0.4
     if row.eer <= 0.1 and row.recall_at_fpr >= 0.8 and top1_strong:
@@ -163,6 +195,10 @@ def _quality(row: Row) -> float:
     if row.top1 is not None:
         values.append(row.top1)
     return float(np.mean(values))
+
+
+def _percent(value: float, width: int) -> str:
+    return f"{value:>{width}.0%}" if np.isfinite(value) else "n/a".rjust(width)
 
 
 def format_terminal_table(rows: list[Row], fpr: float = 0.01, *, color: bool = False) -> str:
@@ -183,25 +219,40 @@ def format_terminal_table(rows: list[Row], fpr: float = 0.01, *, color: bool = F
     header = "  ".join(header_parts)
     lines = [header, "─" * len(header)]
 
-    counts = {"strong": 0, "degraded": 0, "broken": 0}
+    counts = {"strong": 0, "degraded": 0, "broken": 0, "unavailable": 0}
     for row, name in zip(rows, names):
         status = _status(row)
         counts[status] += 1
         cells = [f"{name:<{name_width}}"]
         if with_top1:
-            top1 = "—".center(top_width) if row.top1 is None else (
-                f"{row.top1:>4.0%} {_bar(row.top1)}"
-            )
+            if row.top1 is None:
+                top1 = "—".center(top_width)
+            elif np.isfinite(row.top1):
+                top1 = f"{_percent(row.top1, 4)} {_bar(row.top1)}"
+            else:
+                top1 = "n/a".center(top_width)
             cells.append(top1)
-        cells.extend([f"{row.eer:>7.0%}", f"{row.recall_at_fpr:>{len(recall_header)}.0%}"])
+        cells.extend([
+            _percent(row.eer, 7),
+            _percent(row.recall_at_fpr, len(recall_header)),
+        ])
         label = f"● {status}"
         if color:
             label = f"{_STATUS_COLORS[status]}{label}\033[0m"
         cells.append(label)
         lines.append("  ".join(cells))
 
-    candidates = [row for row in rows if row.degradation.lower() != "clean"] or rows
-    weakest = min(candidates, key=_quality)
-    summary = " · ".join(f"{counts[name]} {name}" for name in ("strong", "degraded", "broken"))
-    lines.extend(["", f"Summary: {summary}", f"Weakest transformation: {_display_name(weakest.degradation)}"])
+    candidates = [
+        row for row in rows
+        if row.degradation.lower() != "clean" and _row_available(row)
+    ] or [row for row in rows if _row_available(row)]
+    summary_names = ["strong", "degraded", "broken"]
+    if counts["unavailable"]:
+        summary_names.append("unavailable")
+    summary = " · ".join(f"{counts[name]} {name}" for name in summary_names)
+    weakest = (
+        _display_name(min(candidates, key=_quality).degradation)
+        if candidates else "unavailable"
+    )
+    lines.extend(["", f"Summary: {summary}", f"Weakest transformation: {weakest}"])
     return "\n".join(lines)

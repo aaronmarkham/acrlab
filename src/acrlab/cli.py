@@ -781,9 +781,14 @@ def main(argv: list[str] | None = None) -> None:
             distractors = [make_track(10_000 + i) for i in range(args.tracks)]
             _report(refs, distractors, args.fpr, args.matcher, args.output_format, **candidate)
         elif args.command == "eval-fp":
+            try:
+                references = _load_dir(args.references)
+                distractors = list(_load_dir(args.distractors).values())
+            except (ValueError, OSError, RuntimeError) as exc:
+                parser.error(str(exc))
             _report(
-                _load_dir(args.references),
-                list(_load_dir(args.distractors).values()),
+                references,
+                distractors,
                 args.fpr,
                 args.matcher,
                 args.output_format,
@@ -850,8 +855,6 @@ def main(argv: list[str] | None = None) -> None:
     except PlaybackUnavailable as exc:
         parser.exit(1, f"acrlab: error: {exc}\n")
     except MissingExtra as exc:
-        parser.error(str(exc))
-    except ValueError as exc:
         parser.error(str(exc))
 
 

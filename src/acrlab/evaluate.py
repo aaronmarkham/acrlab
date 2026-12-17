@@ -62,6 +62,9 @@ def evaluate_detector(
         pos = np.array([scorer(degrade(a)) for a in positives], dtype=float)
         neg = np.array([scorer(degrade(a)) for a in negatives], dtype=float)
         pos, neg = pos[~np.isnan(pos)], neg[~np.isnan(neg)]
+        if len(pos) == 0 or len(neg) == 0:
+            rows.append(Row(name, float("nan"), float("nan"), len(pos), len(neg)))
+            continue
         rows.append(Row(name, eer(pos, neg), recall_at_fpr(pos, neg, fpr), len(pos), len(neg)))
     return rows
 

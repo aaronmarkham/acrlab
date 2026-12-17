@@ -128,3 +128,22 @@ def test_terminal_and_markdown_tables_render_unavailable_metrics():
     assert "Weakest transformation: unavailable" in terminal
     assert "n/a" in terminal
     assert "| clean | n/a | n/a | n/a |" in markdown
+
+
+def test_detector_keeps_other_rows_when_one_degradation_is_unscorable():
+    def scorer(audio):
+        return float("nan") if not np.any(audio.samples) else float(np.mean(np.abs(audio.samples)))
+
+    positives = [sine(440), sine(660)]
+    negatives = [sine(220), sine(330)]
+    suite = {
+        "clean": identity,
+        "silenced": lambda audio: Audio(np.zeros_like(audio.samples), audio.sr),
+    }
+
+    clean, silenced = evaluate_detector(scorer, positives, negatives, suite)
+
+    assert np.isfinite(clean.eer)
+    assert (silenced.n_pos, silenced.n_neg) == (0, 0)
+    assert np.isnan(silenced.eer) and np.isnan(silenced.recall_at_fpr)
+    assert "● unavailable" in format_terminal_table([clean, silenced])

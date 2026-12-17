@@ -335,6 +335,11 @@ reported about one every five minutes on the varied one, and the fix has
 not been rerun there. [docs/attribution.md](docs/attribution.md) has the
 tables and the limits.
 
+`acrlab demo-site --serve` builds a one-screen page of this from the
+bundled clips: a timeline of what was added and what was reported, audio,
+and controls for the samples' level and edit. See
+[docs/demo-site.md](docs/demo-site.md).
+
 ## Layout
 
 | module | role |
@@ -349,6 +354,7 @@ tables and the limits.
 | `chain.py`, `recipes/` | stackable transformations as text, and saved recipes |
 | `bench.py` | one scoreboard: a transformation against every detector, per track or per set |
 | `attribute.py`, `planted.py` | where catalog audio appears in a track, allocation rules, and the planted-sample benchmark |
+| `demosite.py`, `web/` | builds and serves the local attribution page |
 | `metrics.py` | EER, recall at a fixed false-positive rate, mean average precision |
 | `evaluate.py` | robustness harness for fingerprinters and for any scorer |
 | `pipeline.py`, `stages.py` | independent stages returning `Finding`s |

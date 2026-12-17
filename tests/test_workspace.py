@@ -160,6 +160,15 @@ def test_http_api(workspace):
         # only this machine, by name
         assert call("/api/status", headers={"Host": "evil.example"})[0] == 403
         assert call("/", headers={"Host": "evil.example"})[0] == 403
+        # a page on another site cannot start an analysis or fetch audio, but a link to the page works
+        for site in ("cross-site", "same-site"):
+            assert call("/api/analyze?id=000000.wav", headers={"Sec-Fetch-Site": site})[0] == 403
+            assert call("/audio?id=000000.wav", headers={"Sec-Fetch-Site": site})[0] == 403
+            assert call("/", headers={"Sec-Fetch-Site": site})[0] == 200
+        for site in ("same-origin", "none"):
+            assert call("/api/status", headers={"Sec-Fetch-Site": site})[0] == 200
+            assert call("/audio?id=000000.wav", headers={"Sec-Fetch-Site": site})[0] == 200
+        assert call("/api/open?name=a.wav", "POST", {"X-Acrlab": "1", "Sec-Fetch-Site": "cross-site"}, wav := workspace.path("opened/my mix.wav").read_bytes())[0] == 403
         # uploads need the header a foreign page cannot send
         wav = workspace.path("opened/my mix.wav").read_bytes()
         assert call("/api/open?name=a.wav", "POST", body=wav)[0] == 403

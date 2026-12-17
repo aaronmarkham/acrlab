@@ -176,6 +176,13 @@ music, is not known.
   uses placements not looked at before the code was frozen, but the
   recordings are the same.
 - Neither floor is a calibrated false-positive rate.
+- Before the workspace change, calibration went wrong on any catalog longer
+  than `null_seconds` whose recordings did not divide it exactly (200 FMA
+  clips of 29.977 s, for one). The leftover fraction of a second was spent
+  on near-empty crops that score zero, the floor fell to 1, and dozens of
+  pairs were listed as related. Calibration now stops when less than 5 s of
+  budget is left. The benchmark tables here used ten and forty recordings,
+  which are under the budget, so they are not affected.
 
 ### A correction
 

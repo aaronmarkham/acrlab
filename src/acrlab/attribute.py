@@ -116,6 +116,9 @@ def _pool(alignments: Sequence[Alignment], delta_tol_s: float, gap_s: float) -> 
     return pooled
 
 
+MIN_NULL_CROP_S = 5.0     # shortest cropped recording calibration will use
+
+
 class SampleFinder:
     def __init__(
         self,
@@ -224,11 +227,15 @@ class SampleFinder:
         best: list[tuple[str, str, float]] = []
         used = 0.0
         for name in names:
-            if used >= null_seconds:
+            # Stop when what is left of the budget is too short to say
+            # anything. A crop of a fraction of a second has no matches,
+            # and a run of those zeros would pull the floor down to 1.
+            remaining = null_seconds - used
+            if remaining < MIN_NULL_CROP_S:
                 break
             audio = self.catalog[name]
-            if audio.duration > null_seconds - used:
-                audio = crop(audio, 0.0, null_seconds - used)
+            if audio.duration > remaining:
+                audio = crop(audio, 0.0, remaining)
             used += audio.duration
             others = [a for a in self._candidates(audio) if a.track_id != name]
             top = max(others, key=lambda a: a.score, default=None)

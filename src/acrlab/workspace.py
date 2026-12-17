@@ -297,7 +297,10 @@ class WorkspaceHandler(RangeHandler):
     which stops another site from reaching the server through a DNS name it
     controls. POST requests must also carry an X-Acrlab header, which a
     page on another origin cannot send without permission this server
-    never gives."""
+    never gives. The API and the audio are refused to requests a browser
+    marks as coming from another site, so a page elsewhere cannot start an
+    analysis or play a file by guessing its id. The page itself may still
+    be reached by a link from anywhere."""
 
     workspace: Workspace
 
@@ -317,6 +320,15 @@ class WorkspaceHandler(RangeHandler):
         self._json({"error": "this server answers only on localhost"}, 403)
         return False
 
+    def _same_site(self) -> bool:
+        """False, with a 403 sent, for a request a browser says another site
+        made. Browsers that do not send Sec-Fetch-Site, and tools like curl,
+        pass; the Host and X-Acrlab checks still apply to them."""
+        if self.headers.get("Sec-Fetch-Site", "same-origin").lower() in {"same-origin", "none"}:
+            return True
+        self._json({"error": "cross-site requests are refused"}, 403)
+        return False
+
     def translate_path(self, path: str) -> str:
         url = urlparse(path)
         if url.path == "/audio":
@@ -332,6 +344,8 @@ class WorkspaceHandler(RangeHandler):
         url = urlparse(self.path)
         query = parse_qs(url.query)
         first = lambda key, default="": query.get(key, [default])[0]   # noqa: E731
+        if (url.path.startswith("/api/") or url.path == "/audio") and not self._same_site():
+            return
         try:
             if url.path == "/api/status":
                 self._json(self.workspace.status())
@@ -359,6 +373,8 @@ class WorkspaceHandler(RangeHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         if not self._local():
+            return
+        if not self._same_site():
             return
         if self.headers.get("X-Acrlab") != "1":
             self._json({"error": "missing X-Acrlab header"}, 403)

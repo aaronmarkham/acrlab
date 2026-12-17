@@ -32,12 +32,10 @@ all) are decoded and held in memory as the catalog. A track can only be
 attributed to those. Files past the limit can still be browsed, played and
 analyzed; they are marked "not in catalog".
 
-Loading runs in the background and the page shows progress. On synthetic
-30-second tracks, 60 recordings took about 4 seconds to index and
-calibrate, and a 3-minute track then took about 0.4 seconds to analyze.
-Decoding MP3 adds to that, and memory is about 2 MB per 30-second
-recording. It has not been timed on all of FMA-small; raise `--limit` in
-steps.
+Loading runs in the background and the page shows progress. In review, 200
+FMA-small MP3s were ready in 32 seconds using about 650 MB, and a
+30-second upload took 1.6 seconds to analyze. It has not been timed on all
+of FMA-small; raise `--limit` in steps.
 
 A file that is in the catalog is not compared with itself. A file that
 contains a catalog recording nearly whole is reported as such: a mix built
@@ -58,6 +56,7 @@ samples in rows beneath it.
 
 The server listens on 127.0.0.1 only. It refuses requests whose Host
 header is not this machine, and uploads without a header that a page on
-another site cannot send. Files are reached by an id looked up in the
+another site cannot send. The API and the audio are also refused to any
+request a browser marks as coming from another site. Files are reached by an id looked up in the
 list of files it found at startup, never by building a path from the
 request.

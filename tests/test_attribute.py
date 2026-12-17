@@ -418,3 +418,28 @@ def test_cli_benchmark(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "4 recordings, each in turn the host" in out
     assert "| baseline: 2 s, -6 dB, unedited | 12 |" in out and "| nothing planted | 0 |" in out
+
+
+def test_calibration_ignores_recordings_past_the_null_budget():
+    """Recordings a hair under a round length leave a sliver of budget. That
+    sliver must not be spent on near-empty crops, each of which scores zero
+    and drags the floor to 1 (seen on 200 FMA clips of 29.977 s)."""
+    class Spy(SampleFinder):
+        scored: list[float] = []
+
+        def _candidates(self, track):
+            self.scored.append(track.duration)
+            return super()._candidates(track)
+
+    catalog = {f"r{i:02d}": make_track(200 + i, duration_s=6.1) for i in range(12)}
+    finder = Spy(FingerprintIndex(), catalog, null_seconds=25.0)    # four recordings, and 0.6 s left over
+    assert len(Spy.scored) == 4 and min(Spy.scored) == pytest.approx(6.1)
+    assert finder.floor > 1.0
+
+    Spy.scored = []
+    Spy(FingerprintIndex(), catalog, null_seconds=20.0)             # three whole, then 1.7 s: too short to use
+    assert len(Spy.scored) == 3
+    Spy.scored = []
+    Spy(FingerprintIndex(), {"long": make_track(1, duration_s=40.0), "other": make_track(2, duration_s=40.0)},
+        null_seconds=30.0)                                           # a long recording is still cropped to fit
+    assert Spy.scored == [pytest.approx(30.0)]

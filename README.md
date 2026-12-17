@@ -2,7 +2,20 @@
 
 A small lab for audio content recognition in a trust and safety setting:
 a working fingerprint matcher, a harness that measures how any detector
-holds up under evasion-style edits, and adapters for model-backed detectors.
+holds up under evasion-style edits, adapters for model-backed detectors,
+sample attribution with timecodes and shares, and two local web pages for
+working with all of it by ear.
+
+| To do this | Use |
+|---|---|
+| See the matcher and the robustness table work | `acrlab demo` |
+| Measure a matcher on real audio | `acrlab eval-fp`, `eval-dataset`, `eval-fma` |
+| Hear an edit, stack edits, save one as a recipe | `acrlab audition`, `acrlab recipe` |
+| Score one edit against every detector | `acrlab bench` |
+| Find covers and re-recordings | `acrlab eval-versions` |
+| Find which parts of a track come from which recordings | `acrlab attribute` |
+| Browse your audio and run attribution in a browser | `acrlab workspace` |
+| Show attribution working and failing on one screen | `acrlab demo-site` |
 
 ## Install and run
 
@@ -14,6 +27,10 @@ acrlab eval-fp refs/ distractors/        # separate real-audio directories
 acrlab eval-dataset --tracks 5           # split ACRLAB_DATA_DIR automatically
 acrlab audition                          # hear a synthetic before/after example
 acrlab audition song.mp3 --effect "pitch +1 st"
+acrlab bench song.flac --chain speed=1.25              # one edit against every detector
+acrlab attribute song.flac --catalog path/to/recordings
+acrlab workspace --data path/to/audio    # browse and analyze in a browser, on this machine
+acrlab demo-site --serve                 # one-screen attribution demo from the bundled clips
 ```
 
 The codec rows need `ffmpeg` with libmp3lame and libopus on the PATH; they
@@ -335,15 +352,36 @@ reported about one every five minutes on the varied one, and the fix has
 not been rerun there. [docs/attribution.md](docs/attribution.md) has the
 tables and the limits.
 
-`acrlab demo-site --serve` builds a one-screen page of this from the
-bundled clips: a timeline of what was added and what was reported, audio,
-and controls for the samples' level and edit. See
-[docs/demo-site.md](docs/demo-site.md).
+Catalogs of more than about 60 recordings were calibrated wrongly before
+the workspace change: the floor fell to 1 and coincidences were reported
+as samples. That is fixed; in review the fix gave a floor of 11 on 200
+FMA-small clips, above both false segments seen there.
 
-`acrlab workspace --data path/to/audio` opens a local page for your own
-audio: browse and search the folder, pick any file or open one from
-elsewhere, and see where catalog recordings appear in it, live. See
-[docs/workspace.md](docs/workspace.md).
+## In the browser
+
+Two local pages, both served on 127.0.0.1 only.
+
+```bash
+acrlab workspace --data path/to/audio            # your audio, analyzed live
+acrlab workspace mix.wav --data path/to/audio    # also open a file from elsewhere
+acrlab demo-site --serve                         # a fixed demo, built from the bundled clips
+```
+
+| | `workspace` | `demo-site` |
+|---|---|---|
+| Audio | any folder, plus any file you open | the bundled clips, or `--catalog` |
+| Results | run when you pick a file | built ahead for a grid of settings |
+| Shows | library with search, per-source timeline, shares | added vs reported, level and edit controls, shares |
+| Use it to | look at real tracks | see where the method works and where it fails |
+
+In the workspace the catalog is the first `--limit` files (200 by
+default), held in memory; 200 FMA-small MP3s were ready in about half a
+minute. With an FMA `tracks.csv` in or beside the folder, files show
+artist, title and genre. Building a test track from the page (pick a
+region, place it, edit, run) is not there yet.
+
+See [docs/workspace.md](docs/workspace.md) and
+[docs/demo-site.md](docs/demo-site.md).
 
 ## Layout
 

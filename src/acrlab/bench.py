@@ -197,9 +197,37 @@ class BenchResult:
     n_background: int
     rows: list[BenchRow] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)
+    # Background recordings left out as copies of the track: (name, its score, the track's own score)
+    dropped_background: list[tuple[str, float, float]] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def near_duplicates(
+    track: Audio, clip: Audio, background: dict[str, Audio], ratio: float = 0.5,
+) -> list[tuple[str, float, float]]:
+    """Background recordings that are the track itself under another name:
+    a copy, a re-encode, a watermarked or remastered variant.
+
+    The clean clip is matched against the track and the background with the
+    landmark fingerprint. Unrelated audio scores a handful of hashes
+    against hundreds or thousands for the track, so anything reaching
+    `ratio` of the track's own score shares its audio. Left in, such a
+    recording becomes the runner-up and sets the floor, and every row then
+    measures the transformation against the duplicate."""
+    if not background:
+        return []
+    index = FingerprintIndex()
+    index.add(TARGET, track)
+    for name, audio in background.items():
+        index.add(name, audio)
+    scores = {m.track_id: float(m.score) for m in index.query(clip, top_k=len(background) + 1)}
+    own = scores.get(TARGET, 0.0)
+    if own <= 0:
+        return []
+    return [(name, score, own) for name, score in scores.items()
+            if name != TARGET and score >= ratio * own]
 
 
 def _ratio(after: float | None, before: float | None) -> float | None:
@@ -271,17 +299,25 @@ def bench_track(
     duration_s: float = 10.0,
     track_name: str = "track",
     transformation: str | None = None,
+    drop_duplicates: bool = True,
 ) -> BenchResult:
     """Score one transformation of one track against each detector.
 
     The clip `[start_s, start_s + duration_s)` is what gets transformed and
     queried. Detectors with `scope="track"` (version ID) are queried with
     the whole track, transformed, since a cover is a whole performance.
+
+    Background recordings that are copies of the track are left out and
+    listed in the result (`near_duplicates`); pass `drop_duplicates=False`
+    to keep them.
     """
     if duration_s <= 0 or start_s < 0 or start_s >= track.duration:
         raise ValueError(f"clip {start_s:g}s + {duration_s:g}s is outside the {track.duration:.1f}s track")
-    background = default_background() if background is None else background
+    background = dict(default_background() if background is None else background)
     clip = crop(track, start_s, duration_s)
+    dropped = near_duplicates(track, clip, background) if drop_duplicates else []
+    for name, _, _ in dropped:
+        del background[name]
     clip_transformed = transform(clip)
     track_transformed: Audio | None = None
     # Unrelated queries for the floor: clips of the background recordings
@@ -291,7 +327,8 @@ def bench_track(
     null_tracks: list[Audio] | None = None
     built, skipped = _build(select_detectors() if detectors is None else detectors)
     result = BenchResult(track_name, transformation or str(transform), start_s,
-                         clip.duration, len(background), skipped=skipped)
+                         clip.duration, len(background), skipped=skipped,
+                         dropped_background=dropped)
 
     for detector, instance in built:
         if detector.kind == "identify":
@@ -363,6 +400,11 @@ def format_bench(result: BenchResult) -> str:
                  + (f": {', '.join(evaded)}" if evaded else "") + ".")
     for name, reason in result.skipped:
         lines.append(f"skipped {name}: {reason}")
+    for name, score, own in result.dropped_background:
+        lines.append(f"left out of the background: {name} matches the clean track "
+                     f"({score:.3g} against the track's own {own:.3g}), so it is a copy or variant of it")
+    if result.dropped_background and result.n_background == 0:
+        lines.append("nothing is left to rank against; pass --background with unrelated recordings")
     return "\n".join(lines)
 
 

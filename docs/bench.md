@@ -48,8 +48,16 @@ The floor comes from about 32 clips of the background recordings, each
 put through the candidate transformation and scored against the original.
 By default the background is the ten bundled public-domain recordings;
 `--background DIR` uses your own, which is what makes the floor mean
-something for your material. The track itself is left out of its own
-background.
+something for your material.
+
+The track must not be in its own background. The file itself is left out
+by path, and a copy under another name is caught by content: before
+anything else, the clean clip is matched against the background with the
+landmark fingerprint, and any recording that reaches half the track's own
+score is left out and named in the output. That covers a re-encode, a
+watermarked copy or a remaster. Unrelated audio scores a handful of
+hashes against thousands, so the check has a wide margin. It will not
+catch a copy that has been pitched or sped up.
 
 For a scoring stage (synthetic voice, synthetic song, watermark), the
 verdict is the stage's own flag before and after. These rows only say
@@ -111,11 +119,20 @@ result.to_dict()          # also what `--json` prints
 
 `--json` and `to_dict()` are the interface for other front ends.
 
-## Not verified here
+## Verification with real weights
 
-The four model-backed detectors are wired through the same code path as
-tested stand-ins, but none was run with real weights in this change.
-`spoof` has no threshold until calibrated, so it reports scores only.
+All seven detectors were run end to end with real weights in review, on a
+bundled recording: the LAION neural fingerprint, W2V2-AASIST (ONNX),
+SONICS and AudioSeal. The neural matcher detects through `mp3=64k` and is
+evaded by `speed=1.25`, which fits its training range of about 3%. An
+AudioSeal-watermarked copy is still flagged after `mp3=64k` and no longer
+flagged after `speed=1.25`.
+
+**Do not read the `spoof` column on music.** It has no threshold until
+calibrated, so it prints scores only, and the raw score is not
+interpretable there: W2V2-AASIST is trained on speech, and on a genuine
+public-domain music recording it gave +1.56, on the synthetic side of
+zero, and +2.89 after a speed change.
 
 ## Limits
 

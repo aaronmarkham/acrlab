@@ -46,6 +46,7 @@ from .planted import format_benchmark, related_recordings, run_benchmark
 from .playback import PlaybackUnavailable, play, write_wav
 from .synth import make_cover, make_song, make_track, render
 from .types import Audio
+from .workspace import Workspace, make_workspace_server
 from .versionid import (
     VersionIndex,
     evaluate_versions,
@@ -504,6 +505,32 @@ def _demo_site(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Non
         server.server_close()
 
 
+def _workspace(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Serve the browse-and-analyze page for a folder of audio."""
+    data = Path(args.data) if args.data else Path(__file__).resolve().parents[2] / "data" / "quick_samples"
+    if not data.is_dir():
+        parser.error("give --data DIR, a folder of audio (the bundled clips are only in a repository checkout)")
+    try:
+        workspace = Workspace(data, limit=args.limit, opened=args.audio)
+        server = make_workspace_server(workspace, args.port)
+    except ValueError as exc:
+        parser.error(str(exc))
+    except OSError as exc:
+        parser.error(f"cannot listen on port {args.port}: {exc}")
+    state = workspace.status()
+    print(f"{state['files'] - len(args.audio)} audio files under {workspace.root}; "
+          f"the first {state['total']} form the catalog")
+    print(f"serving http://127.0.0.1:{server.server_address[1]}/  (Ctrl-C to stop)")
+    workspace.start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        workspace.close()
+
+
 def _recipe(args: argparse.Namespace) -> None:
     if args.action == "steps":
         print(describe_steps())
@@ -714,13 +741,22 @@ def main(argv: list[str] | None = None) -> None:
     site.add_argument("--out", default="acrlab-demo-site", help="folder to write (default: acrlab-demo-site)")
     site.add_argument("--catalog", help="folder of recordings to use (default: bundled clips)")
     site.add_argument("--limit", type=int, help="most recordings to load from --catalog")
-    site.add_argument("--host", help="recording the samples go into (default: first by name)")
+    site.add_argument("--song", dest="host", help="recording the samples go into (default: first by name)")
     site.add_argument("--hook", help="recording the short repeated sample comes from")
     site.add_argument("--passage", help="recording the long sample comes from")
     site.add_argument("--quick", action="store_true", help="two levels only; a faster build")
     site.add_argument("--serve", action="store_true", help="serve the page on this machine after building")
     site.add_argument("--no-build", action="store_true", help="with --serve: reuse what is already in --out")
     site.add_argument("--port", type=int, default=8000, help="port for --serve (default: 8000)")
+
+    work = sub.add_parser(
+        "workspace", help="browse a folder of audio in a local web page and run attribution on any file"
+    )
+    work.add_argument("audio", nargs="*", help="files to open as well, from anywhere")
+    work.add_argument("--data", help="folder of audio to browse (default: bundled clips)")
+    work.add_argument("--limit", type=int, default=200,
+                      help="most recordings to load as the catalog (default 200; 0 for all)")
+    work.add_argument("--port", type=int, default=8000, help="port to listen on (default: 8000)")
 
     recipe = sub.add_parser("recipe", help="list, show and save transformation recipes")
     recipe.add_argument("action", choices=("list", "show", "save", "steps"))
@@ -749,6 +785,11 @@ def main(argv: list[str] | None = None) -> None:
             try:
                 _attribute(args, parser)
             except (ValueError, OSError, RuntimeError) as exc:
+                parser.error(str(exc))
+        elif args.command == "workspace":
+            try:
+                _workspace(args, parser)
+            except (OSError, RuntimeError) as exc:
                 parser.error(str(exc))
         elif args.command == "demo-site":
             try:

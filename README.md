@@ -340,6 +340,11 @@ bundled clips: a timeline of what was added and what was reported, audio,
 and controls for the samples' level and edit. See
 [docs/demo-site.md](docs/demo-site.md).
 
+`acrlab workspace --data path/to/audio` opens a local page for your own
+audio: browse and search the folder, pick any file or open one from
+elsewhere, and see where catalog recordings appear in it, live. See
+[docs/workspace.md](docs/workspace.md).
+
 ## Layout
 
 | module | role |
@@ -355,6 +360,7 @@ and controls for the samples' level and edit. See
 | `bench.py` | one scoreboard: a transformation against every detector, per track or per set |
 | `attribute.py`, `planted.py` | where catalog audio appears in a track, allocation rules, and the planted-sample benchmark |
 | `demosite.py`, `web/` | builds and serves the local attribution page |
+| `workspace.py` | local page to browse a folder of audio and run attribution on any file |
 | `metrics.py` | EER, recall at a fixed false-positive rate, mean average precision |
 | `evaluate.py` | robustness harness for fingerprinters and for any scorer |
 | `pipeline.py`, `stages.py` | independent stages returning `Finding`s |

@@ -8,7 +8,7 @@ share of the track.
 ```bash
 acrlab demo-site --serve                 # build from the bundled clips, then open http://127.0.0.1:8000/
 acrlab demo-site --quick                 # two levels only; a faster build
-acrlab demo-site --catalog path/to/recordings --host song.flac --hook a.flac --passage b.flac
+acrlab demo-site --catalog path/to/recordings --song song.flac --hook a.flac --passage b.flac
 acrlab demo-site --no-build --serve      # serve what is already built
 ```
 

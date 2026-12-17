@@ -284,8 +284,9 @@ class SampleFinder:
                 raised[reference] = floor
         return raised
 
-    def _find(self, track: Audio) -> tuple[list[Segment], dict[str, float]]:
-        candidates = self._candidates(track)
+    def _find(self, track: Audio, exclude: Sequence[str] = ()) -> tuple[list[Segment], dict[str, float]]:
+        skip = set(exclude)
+        candidates = [c for c in self._candidates(track) if c.track_id not in skip]
         raised = self._track_floors(candidates)
         strong: list[Alignment] = []
         weak: list[Alignment] = []
@@ -359,8 +360,10 @@ class SampleFinder:
                          max(segment.ref_start, 0.0))
         return float(min(in_mix / alone, 1.0)) if alone > 0 else None
 
-    def report(self, track: Audio) -> AttributionReport:
-        segments, raised = self._find(track)
+    def report(self, track: Audio, exclude: Sequence[str] = ()) -> AttributionReport:
+        """`exclude` names catalog recordings to ignore, for a track that is
+        itself in the catalog and would otherwise match itself end to end."""
+        segments, raised = self._find(track, exclude)
         report = AttributionReport(track.duration, segments, floor=self.floor,
                                    window_s=self.window_s, raised_floors=raised)
         for reference in sorted({s.reference for s in segments}):

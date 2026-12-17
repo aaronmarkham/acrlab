@@ -121,7 +121,7 @@ def test_cli_builds_from_a_folder(recordings, tmp_path, capsys):
         write_wav(folder / f"{name}.wav", audio)
     out = tmp_path / "out"
     cli.main(["demo-site", "--catalog", str(folder), "--out", str(out), "--quick",
-              "--host", "00-track-song.wav"])
+              "--song", "00-track-song.wav"])
     data = json.loads((out / "data.json").read_text())
     assert data["levels"] == [-6, 0] and data["host"] == "00-track-song.wav"
     assert data["sources"]["00-track-song.wav"]["name"] == "Track Song"

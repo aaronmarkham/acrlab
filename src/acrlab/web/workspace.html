@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>acrlab workspace</title>
+<style>
+/* Layout: library on the left, the chosen track on the right. On a narrow screen the library sits on top in a short scrolling list. */
+:root{--bg:#eef1f4;--surface:#fff;--ink:#16202b;--muted:#566473;--line:#d3dae2;--accent:#3346b8;--bad:#b3261e;
+--c1:#b86a00;--c2:#0b7885;--c3:#8a3fa0;--c4:#3d7a1f;--c5:#b23a56;--c6:#4a5bbf;
+--body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0f141a;--surface:#182029;--ink:#e7edf3;--muted:#98a6b5;--line:#2b3744;--accent:#93a2ff;--bad:#ff8a80;
+--c1:#f2a93b;--c2:#45c4d2;--c3:#cf8ae6;--c4:#8fd063;--c5:#ff8fa8;--c6:#9aa8ff}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0f141a;--surface:#182029;--ink:#e7edf3;--muted:#98a6b5;--line:#2b3744;--accent:#93a2ff;--bad:#ff8a80;
+--c1:#f2a93b;--c2:#45c4d2;--c3:#cf8ae6;--c4:#8fd063;--c5:#ff8fa8;--c6:#9aa8ff}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 14px/1.35 var(--body)}
+.tc{font-family:var(--mono);font-variant-numeric:tabular-nums}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible,canvas:focus-visible,li:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.app{max-width:1180px;margin:0 auto;padding:10px 16px 16px;display:grid;gap:10px;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto 1fr;min-height:100%}
+@media (min-width:860px){.app{grid-template-columns:340px minmax(0,1fr);grid-template-rows:auto 1fr;height:100%}header{grid-column:1/-1}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+
+<style>
+header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:17px;font-weight:600;margin:0}
+#status{font-size:13px;color:var(--muted)}
+#status.bad{color:var(--bad)}
+</style>
+<header>
+  <h1>acrlab workspace</h1>
+  <span id="status" role="status">Starting&hellip;</span>
+</header>
+
+<style>
+.library{display:flex;flex-direction:column;gap:8px;min-height:0}
+.tools{display:grid;grid-template-columns:1fr auto;gap:8px}
+#q{min-width:0;height:38px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 10px}
+.filebtn{height:38px;border:1px solid var(--line);border-radius:8px;background:transparent;padding:0 12px;display:inline-flex;align-items:center;cursor:pointer}
+.filebtn:focus-within{outline:2px solid var(--accent);outline-offset:1px}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+#count{font-size:12px;color:var(--muted)}
+#list{list-style:none;margin:0;padding:0;overflow-y:auto;max-height:34vh;border-top:1px solid var(--line)}
+@media (min-width:860px){#list{max-height:none;flex:1}}
+#list li{padding:7px 4px;border-bottom:1px solid var(--line);cursor:pointer;display:grid;grid-template-columns:1fr auto;gap:2px 8px}
+#list li[aria-selected="true"]{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+#list .nm{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#list .sub{grid-column:1/-1;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#list .dur{font-size:12px;color:var(--muted)}
+.tag{font-size:11px;border:1px solid var(--line);border-radius:999px;padding:0 6px;color:var(--muted);margin-left:6px}
+#more{border:1px solid var(--line);background:transparent;border-radius:8px;padding:6px}
+</style>
+<section class="panel library" aria-label="Library">
+  <div class="tools">
+    <input id="q" type="search" placeholder="Search name, artist, genre, folder" aria-label="Search the library">
+    <label class="filebtn">Open a file<input id="file" type="file" accept="audio/*,.flac,.wav,.mp3,.ogg,.opus,.m4a,.aac"></label>
+  </div>
+  <div id="count"></div>
+  <ul id="list" role="listbox" aria-label="Audio files"></ul>
+  <button id="more" hidden>Show more</button>
+</section>
+
+<style>
+.track{display:flex;flex-direction:column;gap:8px;min-width:0}
+#title{font-size:15px;font-weight:600;overflow-wrap:anywhere}
+#subtitle{font-size:13px;color:var(--muted)}
+.transport{display:flex;align-items:center;gap:10px}
+#play{width:40px;height:40px;border-radius:50%;border:0;background:var(--accent);color:var(--surface);font-size:15px;flex:none}
+#play:disabled{opacity:.4}
+#verdict{margin-left:auto;font-size:13px;color:var(--muted);text-align:right}
+#verdict b{color:var(--ink)}
+canvas{display:block;width:100%;height:120px;touch-action:manipulation}
+.readout{display:grid;grid-template-columns:36px 1fr 36px;align-items:center;gap:6px;min-height:58px}
+.readout>button{height:40px;border:1px solid var(--line);border-radius:8px;background:transparent;font-size:16px}
+.readout>button:disabled{opacity:.35}
+#pick{min-width:0;font-size:13px;overflow-wrap:anywhere}
+#pick .sub{color:var(--muted)}
+#pick .acts{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
+#pick .acts button,.seg button{border:1px solid var(--line);background:transparent;border-radius:999px;padding:3px 10px;font-size:13px}
+#pick .acts button.on{border-color:var(--accent);color:var(--accent)}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
+.sharehead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sharehead span{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.seg{display:flex;gap:6px}
+.seg button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--surface)}
+.bar{display:flex;height:14px;border-radius:4px;overflow:hidden;background:var(--line);margin:8px 0}
+.bar span{display:block;height:100%}
+#shares{list-style:none;margin:0;padding:0;font-size:13px}
+#shares li{display:grid;grid-template-columns:1fr auto;gap:8px;padding:3px 0}
+#shares li span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#notes{font-size:12.5px;color:var(--muted);margin:0}
+</style>
+<section class="track" aria-label="Track">
+  <div class="panel">
+    <div id="title">Pick a file</div>
+    <div id="subtitle">Choose one from the library, or open any audio file. It is compared with every recording in the catalog.</div>
+  </div>
+  <div class="panel">
+    <div class="transport">
+      <button id="play" aria-label="Play" disabled>&#9654;</button>
+      <span class="tc" id="clock">0:00.0</span>
+      <span id="verdict"></span>
+    </div>
+    <canvas id="timeline" tabindex="0" role="img" aria-label="Waveform of the track with a row beneath it marking where catalog recordings were found. Tap to move the playhead or pick a segment."></canvas>
+  </div>
+  <div class="panel readout" aria-label="Selected segment">
+    <button id="prev" aria-label="Previous segment" disabled>&#8249;</button>
+    <div id="pick"><span class="sub">No track yet.</span></div>
+    <button id="next" aria-label="Next segment" disabled>&#8250;</button>
+  </div>
+  <div class="panel">
+    <div class="sharehead"><span>Share of the track</span>
+      <div class="seg" role="group" aria-label="Allocation rule">
+        <button id="rule-time" aria-pressed="true">By time</button><button id="rule-uses" aria-pressed="false">By uses</button>
+      </div>
+    </div>
+    <div class="bar" id="bar"></div>
+    <ul id="shares"></ul>
+  </div>
+  <p id="notes"></p>
+</section>
+
+</div>
+<audio id="song" preload="auto"></audio>
+<audio id="source" preload="none"></audio>
+
+<script>
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const tc = s => { const m = Math.floor(s / 60), r = s - 60 * m; return m + ":" + (r < 10 ? "0" : "") + r.toFixed(2); };
+const dur = s => s == null ? "" : Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0");
+const pct = v => (100 * v).toFixed(v > 0 && v < 0.0995 ? 1 : 0) + "%";
+const audioUrl = id => "/audio?id=" + encodeURIComponent(id);
+async function api(path, opts) {
+  const r = await fetch(path, opts), body = await r.json().catch(() => ({error: "bad response"}));
+  if (!r.ok) throw new Error(body.error || r.statusText);
+  return body;
+}
+
+const song = $("song"), source = $("source"), canvas = $("timeline"), ctx = canvas.getContext("2d");
+let status = null, items = [], total = 0, query = "", selected = null;
+let track = null;          // {id, name, duration, peaks, segments?, allocation?, ...}
+let sel = -1, rule = "time", stopAt = null, sourceStopAt = null, playing = null, waiting = null;
+const quiet = p => { if (p && p.catch) p.catch(() => {}); };
+
+/* ---- status ---- */
+async function pollStatus() {
+  try {
+    status = await api("/api/status");
+    const el = $("status"); el.className = status.phase === "failed" ? "bad" : "";
+    el.textContent = status.phase === "failed" ? "Catalog failed: " + status.error
+      : status.ready ? `Catalog: ${status.catalogSize} recordings of ${status.files} files \u00b7 floor ${status.floor} points` + (status.skipped.length ? ` \u00b7 ${status.skipped.length} unreadable` : "")
+      : status.phase === "calibrating" ? "Calibrating the catalog\u2026" : `Loading the catalog: ${status.loaded} of ${status.total}`;
+    if (status.ready && waiting) { const id = waiting; waiting = null; analyze(id); }
+    if (!status.ready && status.phase !== "failed") setTimeout(pollStatus, 700);
+  } catch (e) { $("status").className = "bad"; $("status").textContent = "Server not reachable"; setTimeout(pollStatus, 3000); }
+}
+
+/* ---- library ---- */
+async function loadLibrary(reset) {
+  if (reset) items = [];
+  const page = await api(`/api/library?q=${encodeURIComponent(query)}&offset=${items.length}&limit=100`);
+  items = items.concat(page.items); total = page.total; renderList();
+}
+function renderList() {
+  $("count").textContent = total + (total === 1 ? " file" : " files") + (query ? " matching" : "");
+  $("list").innerHTML = items.map((it, i) => {
+    const sub = [it.artist, it.genre, it.folder].filter(Boolean).join(" \u00b7 ");
+    return `<li role="option" tabindex="0" data-i="${i}" aria-selected="${it.id === selected}"><span class="nm">${esc(it.name)}${it.inCatalog ? "" : '<span class="tag">not in catalog</span>'}</span><span class="dur tc">${dur(it.duration)}</span>${sub ? `<span class="sub">${esc(sub)}</span>` : ""}</li>`;
+  }).join("");
+  $("more").hidden = items.length >= total;
+}
+
+/* ---- track ---- */
+const refColor = {};
+function colorFor(ref) { return css(refColor[ref] || "--c6"); }
+function refName(ref) { const r = track && track.refs && track.refs[ref]; return r ? (r.artist ? r.artist + " \u2013 " : "") + r.name : ref; }
+
+async function choose(it) {
+  selected = it.id; renderList();
+  song.pause(); source.pause(); stopAt = sourceStopAt = null; sel = -1; playing = null; waiting = null;
+  Object.keys(rowOf).forEach(k => delete rowOf[k]);
+  track = {id: it.id, name: it.name, duration: it.duration || 0, peaks: [], loading: true};
+  $("title").textContent = (it.artist ? it.artist + " \u2013 " : "") + it.name;
+  $("subtitle").textContent = [it.genre, it.folder, it.id].filter(Boolean).join(" \u00b7 ");
+  song.src = audioUrl(it.id); song.load(); $("play").disabled = false;
+  renderAll();
+  try {
+    const p = await api("/api/peaks?id=" + encodeURIComponent(it.id));
+    if (selected !== it.id) return;
+    track.peaks = p.peaks; track.duration = p.duration;
+  } catch (e) { if (selected === it.id) { track.error = e.message; track.loading = false; renderAll(); } return; }
+  if (status && status.ready) analyze(it.id); else { waiting = it.id; renderAll(); }
+}
+async function analyze(id) {
+  try {
+    const r = await api("/api/analyze?id=" + encodeURIComponent(id));
+    if (selected !== id) return;
+    track = r; Object.keys(refColor).forEach(k => delete refColor[k]);
+    const order = Object.entries(r.allocation.time).filter(([k]) => k !== "unattributed").sort((a, b) => b[1] - a[1]).map(([k]) => k);
+    Object.keys(rowOf).forEach(k => delete rowOf[k]);
+    order.forEach((ref, i) => { refColor[ref] = "--c" + (Math.min(i, 5) + 1); rowOf[ref] = i; });
+  } catch (e) { if (selected !== id) return; track.error = e.message; track.loading = false; }
+  renderAll();
+}
+
+function renderAll() { renderVerdict(); renderPick(); renderShares(); }
+function renderVerdict() {
+  const t = track;
+  $("verdict").innerHTML = !t ? "" : t.error ? `<span style="color:var(--bad)">${esc(t.error)}</span>`
+    : t.loading ? (waiting ? "waiting for the catalog\u2026" : "analyzing\u2026")
+    : `<b>${t.segments.length}</b> segment${t.segments.length === 1 ? "" : "s"} \u00b7 <b>${pct(t.attributed)}</b> attributed`;
+}
+function renderPick() {
+  const segs = (track && track.segments) || [], s = segs[sel];
+  $("prev").disabled = $("next").disabled = !segs.length;
+  if (!track) return;
+  if (!s) {
+    $("pick").innerHTML = track.error ? `<span class="sub">Could not analyze this file.</span>`
+      : track.loading ? `<span class="sub">Comparing with the catalog\u2026</span>`
+      : segs.length ? `<b>${segs.length} segment${segs.length > 1 ? "s" : ""} found.</b><div class="sub">Tap a block or use the arrows to hear one against its source.</div>`
+      : `<b>Nothing found.</b><div class="sub">No stretch of this file lines up with a catalog recording strongly enough to report.</div>`;
+    return;
+  }
+  $("pick").innerHTML = `<span class="sw" style="background:${colorFor(s.ref)}"></span><b>${esc(refName(s.ref))}</b> <span class="tc">${tc(s.start)}&ndash;${tc(s.end)}</span> <span class="sub">from source <span class="tc">${tc(s.refStart)}</span>, ${s.hashes} points${s.strength != null ? ", strength " + s.strength.toFixed(2) : ""}</span>` +
+    `<div class="acts"><button data-act="song"${playing === "song" ? ' class="on"' : ""}>&#9654; In the track</button><button data-act="source"${playing === "source" ? ' class="on"' : ""}>&#9654; Source alone</button><button data-act="open">Open source</button></div>`;
+}
+function renderShares() {
+  const t = track;
+  if (!t || !t.allocation) { $("bar").innerHTML = ""; $("shares").innerHTML = ""; $("notes").textContent = ""; return; }
+  const shares = Object.entries(t.allocation[rule] || {}).filter(([k]) => k !== "unattributed").sort((a, b) => b[1] - a[1]);
+  $("bar").innerHTML = shares.map(([k, v]) => `<span style="width:${100 * v}%;background:${colorFor(k)}" title="${esc(refName(k))}"></span>`).join("");
+  $("shares").innerHTML = shares.length ? shares.map(([k, v]) => `<li><span><span class="sw" style="background:${colorFor(k)}"></span>${esc(refName(k))}</span><span class="tc">${pct(v)}</span></li>`).join("")
+    + (rule === "time" ? `<li><span><span class="sw" style="background:var(--line)"></span>Unattributed</span><span class="tc">${pct((t.allocation.time.unattributed) || 0)}</span></li>` : "")
+    : `<li><span style="color:var(--muted)">The whole track is unattributed.</span><span></span></li>`;
+  const notes = [];
+  if (t.excludedSelf) notes.push("This file is in the catalog, so it was not compared with itself.");
+  t.loops.forEach(l => notes.push(`The same ${l.seconds.toFixed(1)} s of ${refName(l.ref)} is used ${l.uses} times.`));
+  const raised = Object.keys(t.raisedFloors || {}).length;
+  if (raised) notes.push(`The bar was raised for ${raised} recording${raised > 1 ? "s" : ""} this track resembles.`);
+  notes.push("A missing segment does not mean no sample: quiet, pitched or re-timed samples are missed.");
+  $("notes").textContent = notes.join(" ");
+}
+
+/* ---- timeline ---- */
+/* One row per source, strongest first, so a sample inside a longer match stays visible. Sources past the fourth share the last row. */
+const L = {waveTop: 4, waveH: 56, laneY: 80, lane: 14, gap: 4, maxRows: 4};
+const rowOf = {};
+function rows() { return Math.max(1, Math.min(L.maxRows, Object.keys(rowOf).length)); }
+function rowY(ref) { return L.laneY + Math.min(rowOf[ref] || 0, L.maxRows - 1) * (L.lane + L.gap); }
+function innermost(t) { let best = null; for (const s of (track && track.segments) || []) if (t >= s.start && t <= s.end && (!best || s.end - s.start < best.end - best.start)) best = s; return best; }
+function draw() {
+  const bottom = L.laneY + rows() * (L.lane + L.gap), axisY = bottom + 12, want = (axisY + 4) + "px";
+  if (canvas.style.height !== want) canvas.style.height = want;
+  const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  const ink = css("--ink"), muted = css("--muted"), line = css("--line");
+  const D = (track && track.duration) || 30, x = t => 1 + (W - 2) * t / D, segs = (track && track.segments) || [];
+  const step = [5, 10, 30, 60, 120, 300, 600].find(s => D / s <= 8) || 600;
+  ctx.font = "10px " + css("--mono");
+  for (let t = 0; t <= D + 0.01; t += step) {
+    ctx.fillStyle = line; ctx.fillRect(Math.round(x(t)), L.waveTop, 1, bottom - L.waveTop);
+    ctx.fillStyle = muted; ctx.textAlign = t === 0 ? "left" : x(t) > W - 24 ? "right" : "center";
+    ctx.fillText(step >= 60 ? (t / 60) + "m" : t + "s", x(t), axisY);
+  }
+  const pk = (track && track.peaks) || [], n = pk.length, mid = L.waveTop + L.waveH / 2, bw = (W - 2) / Math.max(n, 1);
+  for (let i = 0; i < n; i++) {
+    const t = (i + 0.5) / n * D, h = Math.max(1, pk[i] * L.waveH / 2), hit = innermost(t);
+    ctx.globalAlpha = hit ? 0.95 : 0.45; ctx.fillStyle = hit ? colorFor(hit.ref) : muted;
+    ctx.fillRect(1 + i * bw, mid - h, Math.max(1, bw - 0.4), 2 * h);
+  }
+  ctx.globalAlpha = 1; ctx.textAlign = "left"; ctx.font = "11px " + css("--body"); ctx.fillStyle = muted;
+  ctx.fillText("Found in the catalog", 3, L.laneY - 5);
+  for (let r = 0; r < rows(); r++) { ctx.fillStyle = line; ctx.fillRect(1, L.laneY + r * (L.lane + L.gap) + L.lane / 2, W - 2, 1); }
+  segs.forEach((s, i) => {
+    const x0 = x(s.start), w = Math.max(3, x(s.end) - x0), y = rowY(s.ref);
+    ctx.fillStyle = colorFor(s.ref); ctx.fillRect(x0, y, w, L.lane);
+    if (i === sel) { ctx.lineWidth = 2; ctx.strokeStyle = ink; ctx.strokeRect(x0 - 2, y - 2, w + 4, L.lane + 4); }
+  });
+  if (track && !track.loading && !segs.length && !track.error) { ctx.fillStyle = muted; ctx.textAlign = "right"; ctx.fillText("nothing found", W - 3, L.laneY + 11); }
+  if (track) { ctx.fillStyle = ink; ctx.fillRect(Math.round(x(Math.min(song.currentTime || 0, D))), L.waveTop - 2, 1.5, bottom + 2 - L.waveTop); }
+}
+function tick() {
+  if (stopAt != null && song.currentTime >= stopAt) { song.pause(); stopAt = null; }
+  if (sourceStopAt != null && source.currentTime >= sourceStopAt) { source.pause(); sourceStopAt = null; }
+  if (playing && song.paused && source.paused && source.readyState > 0) { playing = null; renderPick(); }
+  $("clock").textContent = tc(song.currentTime || 0).slice(0, -1);
+  $("play").innerHTML = song.paused ? "&#9654;" : "&#10073;&#10073;";
+  $("play").setAttribute("aria-label", song.paused ? "Play" : "Pause");
+  draw(); requestAnimationFrame(tick);
+}
+
+/* ---- events ---- */
+let typing = null;
+$("q").addEventListener("input", e => { clearTimeout(typing); typing = setTimeout(() => { query = e.target.value.trim(); loadLibrary(true); }, 200); });
+$("more").addEventListener("click", () => loadLibrary(false));
+$("list").addEventListener("click", e => { const li = e.target.closest("li"); if (li) choose(items[+li.dataset.i]); });
+$("list").addEventListener("keydown", e => { const li = e.target.closest("li"); if (li && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); choose(items[+li.dataset.i]); } });
+$("file").addEventListener("change", async e => {
+  const f = e.target.files[0]; if (!f) return;
+  $("status").className = ""; $("status").textContent = "Opening " + f.name + "\u2026";
+  try {
+    const it = await api("/api/open?name=" + encodeURIComponent(f.name), {method: "POST", headers: {"X-Acrlab": "1", "Content-Type": "application/octet-stream"}, body: f});
+    query = ""; $("q").value = ""; await loadLibrary(true); await pollStatus(); choose(it);
+  } catch (err) { $("status").className = "bad"; $("status").textContent = "Could not open " + f.name + ": " + err.message; }
+  e.target.value = "";
+});
+$("play").addEventListener("click", () => {
+  if (!track) return;
+  if (!song.paused) { song.pause(); return; }
+  if (song.currentTime >= (track.duration || 0) - 0.1) song.currentTime = 0;
+  source.pause(); stopAt = null; quiet(song.play());
+});
+function pick(i) { sel = i; playing = null; const s = track.segments[i]; if (s && song.paused) song.currentTime = s.start; renderPick(); }
+$("prev").addEventListener("click", () => { const n = track.segments.length; if (n) pick(sel <= 0 ? n - 1 : sel - 1); });
+$("next").addEventListener("click", () => { const n = track.segments.length; if (n) pick((sel + 1) % n); });
+$("pick").addEventListener("click", e => {
+  const b = e.target.closest("button[data-act]"), s = track && track.segments && track.segments[sel]; if (!b || !s) return;
+  if (b.dataset.act === "open") { choose(track.refs[s.ref]); return; }
+  playing = b.dataset.act; renderPick();
+  if (playing === "song") { source.pause(); sourceStopAt = null; song.currentTime = Math.max(0, s.start - 0.3); stopAt = s.end + 0.3; quiet(song.play()); }
+  else {
+    song.pause(); stopAt = null; const url = audioUrl(s.ref);
+    const go = () => { source.currentTime = Math.max(0, s.refStart - 0.3); sourceStopAt = s.refEnd + 0.3; quiet(source.play()); };
+    if (source.dataset.url !== url) { source.dataset.url = url; source.src = url; source.addEventListener("loadedmetadata", go, {once: true}); source.load(); } else go();
+  }
+});
+canvas.addEventListener("click", e => {
+  if (!track || !track.duration) return;
+  const r = canvas.getBoundingClientRect(), t = (e.clientX - r.left - 1) / (r.width - 2) * track.duration, y = e.clientY - r.top;
+  const segs = track.segments || [], pad = track.duration / 60;
+  const row = Math.floor((y - L.laneY + L.gap / 2) / (L.lane + L.gap));
+  let i = y >= L.laneY - 4 ? segs.findIndex(s => Math.min(rowOf[s.ref] || 0, L.maxRows - 1) === row && t >= s.start - pad && t <= s.end + pad) : -1;
+  if (i < 0 && y < L.laneY - 4) { const s = innermost(t); i = s ? segs.indexOf(s) : -1; }
+  if (i >= 0) { sel = i; playing = null; renderPick(); }
+  stopAt = null; song.currentTime = Math.max(0, Math.min(track.duration, t));
+});
+canvas.addEventListener("keydown", e => {
+  if (!track) return;
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { song.currentTime = Math.max(0, Math.min(track.duration, song.currentTime + (e.key === "ArrowLeft" ? -1 : 1))); e.preventDefault(); }
+  if (e.key === " " || e.key === "Enter") { $("play").click(); e.preventDefault(); }
+});
+for (const r of ["time", "uses"]) $("rule-" + r).addEventListener("click", () => {
+  rule = r; $("rule-time").setAttribute("aria-pressed", r === "time"); $("rule-uses").setAttribute("aria-pressed", r === "uses"); renderShares();
+});
+
+pollStatus(); loadLibrary(true).then(() => { const first = items.find(it => it.id.startsWith("opened/")); if (first) choose(first); });
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

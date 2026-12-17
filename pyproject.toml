@@ -15,6 +15,7 @@ synthetic = ["torch>=2.11,<2.12", "torchaudio>=2.11,<2.12", "torchvision>=0.26,<
 voice = ["speechbrain>=1.1.2,<2", "torch>=2.4"]
 adapter-verify = ["remotezip>=0.12,<0.13"]
 spoof = ["onnxruntime"]
+neural = ["torch>=2.4", "torchaudio>=2.4"]
 dev = ["pytest"]
 
 [project.scripts]

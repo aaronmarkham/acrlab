@@ -230,7 +230,8 @@ def related_recordings(
     """Recordings to leave out so that no two left in share audio. A host
     that really contains part of a catalog recording would be scored as a
     false report, and would mislead about the finder. Of each related
-    pair, the one later in name order is dropped."""
+    pair, the one later in name order is dropped. 'Related' is the
+    finder's strict sense: a match far outside the stray level."""
     if len(recordings) < 2:
         return []
     dropped: set[str] = set()
@@ -246,7 +247,14 @@ def format_benchmark(rows: Sequence[BenchmarkRow]) -> str:
     for r in rows:
         onset = "-" if r.onset_error_s is None else f"{r.onset_error_s:.2f} s"
         iou = "-" if r.iou is None else f"{r.iou:.2f}"
-        recall = "-" if r.n == 0 else f"{r.recall:.0%}"
+        # Never show "0%" next to an onset error: one sample found in three
+        # hundred rounds to zero, and the row then looks self-contradictory.
+        if r.n == 0:
+            recall = "-"
+        elif 0 < r.recall < 0.005:
+            recall = "<1%"
+        else:
+            recall = f"{r.recall:.0%}"
         lines.append(f"| {r.condition} | {r.n} | {recall} | {onset} | {iou} | "
                      f"{r.false_per_minute:.2f} | {r.share_error * 100:.1f} pts |")
     return "\n".join(lines)

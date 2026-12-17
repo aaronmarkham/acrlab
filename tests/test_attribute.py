@@ -183,6 +183,61 @@ def test_related_catalog_recordings_are_listed_and_do_not_set_the_floor(catalog)
     assert related_recordings(catalog, lambda c: SampleFinder(FingerprintIndex(), c)) == []
 
 
+def test_stray_matches_at_the_null_level_are_not_called_related():
+    """Regression for the review of PR #24: with the bar at the floor, about
+    half of any catalog was 'related' to something."""
+    recordings = {f"r{i}": make_track(200 + i, duration_s=20.0) for i in range(12)}
+    finder = SampleFinder(FingerprintIndex(), recordings)
+    assert finder.related == []
+    assert finder.related_bar >= 6                               # three times (median stray + margin)
+    assert related_recordings(recordings, lambda c: SampleFinder(FingerprintIndex(), c)) == []
+
+
+def test_floor_quantile_trades_recall_for_false_segments(catalog):
+    strict = SampleFinder(FingerprintIndex(), catalog, quantile=1.0)
+    default = SampleFinder(FingerprintIndex(), catalog)
+    loose = SampleFinder(FingerprintIndex(), catalog, quantile=0.5)
+    assert strict.floor >= default.floor >= loose.floor
+    with pytest.raises(ValueError, match="quantile"):
+        SampleFinder(FingerprintIndex(), catalog, quantile=0.0)
+
+
+def test_floor_is_raised_for_a_reference_the_track_keeps_brushing(catalog):
+    from acrlab.fingerprint import Alignment
+
+    finder = SampleFinder(FingerprintIndex(), catalog, floor=4.0)
+
+    def strays(reference, twos, threes, extra=()):
+        scores = [2.0] * twos + [3.0] * threes + list(extra)
+        return [Alignment(reference, 0.1 * k, score, k, k + 0.3) for k, score in enumerate(scores)]
+
+    # Too few weak matches to measure anything: the catalog floor stands.
+    assert finder._track_floors(strays("quiet", 6, 2)) == {}
+    # Many, falling off by about a quarter each step, as measured on real audio:
+    # 89 * 0.27**(f - 1) / 0.73 < 0.05  ->  f = 7
+    busy = finder._track_floors(strays("busy", 89, 24))
+    assert busy == {"busy": 7.0}
+    # A real use among them (hundreds of hashes) does not move the estimate.
+    assert finder._track_floors(strays("busy", 89, 24, extra=[400.0, 350.0])) == busy
+    # More weak matches, or a slower fall-off, means a higher floor.
+    busier = finder._track_floors(strays("busy", 300, 81))
+    slower = finder._track_floors(strays("busy", 89, 45))
+    assert busier["busy"] > 7 and slower["busy"] > 7
+    # Each reference is judged on its own.
+    assert set(finder._track_floors(strays("busy", 89, 24) + strays("quiet", 6, 2))) == {"busy"}
+    # A floor already above the estimate is left alone.
+    high = SampleFinder(FingerprintIndex(), catalog, floor=20.0)
+    assert high._track_floors(strays("busy", 89, 24)) == {}
+
+
+def test_report_lists_raised_floors(finder, catalog, host):
+    track, _ = plant(host, catalog, [Plant("c1", 5.0, 3.0, 4.0)])
+    report = finder.report(track)
+    assert isinstance(report.raised_floors, dict)
+    assert all(value > finder.floor for value in report.raised_floors.values())
+    assert json.loads(json.dumps(report.to_dict()))["raised_floors"] == report.raised_floors
+
+
 def test_finder_input_checks(catalog):
     with pytest.raises(TypeError, match="alignments"):
         SampleFinder(EmbeddingIndex(spectral_embedder()), catalog)
@@ -309,6 +364,12 @@ def test_benchmark_runs_and_shows_the_known_limits():
     assert by_name["nothing planted"].n == 0 and by_name["nothing planted"].false_per_minute == 0.0
     table = format_benchmark(rows)
     assert table.count("\n") == 4 and "| nothing planted | 0 | - | - | - | 0.00 | 0.0 pts |" in table
+    # One found in three hundred must not print as "0%" beside an onset error.
+    from acrlab.planted import BenchmarkRow
+    rare = format_benchmark([BenchmarkRow("pitched", 288, 1 / 288, 0.23, 0.75, 0.2, 0.19)])
+    assert "| pitched | 288 | <1% | 0.23 s | 0.75 |" in rare
+    none = format_benchmark([BenchmarkRow("pitched", 288, 0.0, None, None, 0.2, 0.19)])
+    assert "| pitched | 288 | 0% | - | - |" in none
     with pytest.raises(ValueError, match="at least three"):
         run_benchmark({"a": recordings["r0"], "b": recordings["r1"]}, make_finder)
     # A condition that does not fit the hosts is skipped, not fatal.

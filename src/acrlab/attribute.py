@@ -78,6 +78,9 @@ class AttributionReport:
     attributed_seconds: float = 0.0   # union over all references
     floor: float = 0.0
     window_s: float = 0.0
+    # References whose floor was raised for this track, because the track
+    # throws many stray matches at them: {reference: floor used}
+    raised_floors: dict[str, float] = field(default_factory=dict)
 
     @property
     def attributed_share(self) -> float:
@@ -126,7 +129,10 @@ class SampleFinder:
         min_duration_s: float = 0.25,
         floor: float | None = None,
         margin: float = 1.0,
-        null_seconds: float = 600.0,
+        quantile: float = 0.95,
+        related_ratio: float = 3.0,
+        null_seconds: float = 1800.0,
+        stray_budget: float = 0.05,
         seed: int = 0,
     ):
         """`index` must be empty; the catalog is added here and kept, since
@@ -143,15 +149,32 @@ class SampleFinder:
         It is measured, not assumed: catalog recordings are run through the
         same procedure against every reference except themselves, which is
         what unrelated audio looks like to this matcher. Each recording's
-        strongest such candidate is noted, and the floor is the median of
-        those plus `margin`. Up to `null_seconds` of catalog audio is used.
-        This is a loose bound on false segments, not a calibrated rate.
+        strongest such stray match is noted, and the floor is a high
+        quantile of those (`quantile`, 95th percentile by default) plus
+        `margin`. A lower quantile finds more and reports more that is
+        false: at the median, about half of all recordings already have a
+        stray match at the floor.
 
-        The median, not the maximum, because catalogs contain recordings
-        that really do share audio: alternate versions, a shared intro, two
-        cuts from one session. One such pair would otherwise set the floor
-        for everything. Pairs that beat the floor are listed in `related`,
-        and are worth looking at before trusting a report."""
+        Recordings that really share audio (alternate versions, two cuts
+        from one session) would drag a high quantile up to their own
+        score, so they are set aside first. A pair counts as related only
+        when its match is far outside the stray level: `related_ratio`
+        times (median + margin). Those pairs are listed in `related`
+        with their evidence and take no part in setting the floor.
+
+        Up to `null_seconds` of catalog audio is used, drawn at random, so
+        on a catalog longer than that only some recordings contribute.
+
+        The catalog floor knows nothing about the track being examined. A
+        track that resembles one catalog recording (same ensemble, same
+        key and tempo) throws far more stray matches at that recording
+        than any catalog pair predicted. `find` therefore raises the floor
+        per reference from the track's own weak matches; see
+        `_track_floors`. `stray_budget` is the number of stray matches per
+        reference it is willing to expect above the floor.
+
+        All of this is a loose bound on false segments, not a calibrated
+        rate."""
         if not hasattr(index, "alignments"):
             raise TypeError(
                 f"{type(index).__name__} has no alignments() method. Sample finding needs every "
@@ -169,8 +192,13 @@ class SampleFinder:
         if self.hop_s <= 0 or self.window_s < self.hop_s:
             raise ValueError("need 0 < hop_s <= window_s")
         self.delta_tol_s, self.merge_gap_s, self.min_duration_s = delta_tol_s, merge_gap_s, min_duration_s
+        self.stray_budget = stray_budget
         self.related: list[tuple[str, str, float]] = []   # (recording, matches, evidence)
-        self.floor = self._calibrate(margin, null_seconds, seed) if floor is None else float(floor)
+        self.related_bar: float | None = None             # evidence a pair needs to be listed
+        if not 0 < quantile <= 1:
+            raise ValueError("quantile must be in (0, 1]")
+        self.floor = (self._calibrate(margin, quantile, related_ratio, null_seconds, seed)
+                      if floor is None else float(floor))
 
     def _candidates(self, track: Audio) -> list[Alignment]:
         """Pooled alignments over the whole track, in track time, with
@@ -183,7 +211,8 @@ class SampleFinder:
                 out.append(Alignment(a.track_id, a.delta_s - w0, a.score, a.start_s + w0, a.end_s + w0))
         return out
 
-    def _calibrate(self, margin: float, null_seconds: float, seed: int) -> float:
+    def _calibrate(self, margin: float, quantile: float, related_ratio: float,
+                   null_seconds: float, seed: int) -> float:
         if len(self.catalog) < 2:
             raise ValueError(
                 "calibrating the floor needs at least two catalog recordings; "
@@ -204,9 +233,13 @@ class SampleFinder:
             others = [a for a in self._candidates(audio) if a.track_id != name]
             top = max(others, key=lambda a: a.score, default=None)
             best.append((name, top.track_id if top else "", top.score if top else 0.0))
-        floor = float(np.median([score for _, _, score in best])) + margin
-        self.related = sorted((b for b in best if b[2] > floor), key=lambda b: -b[2])
-        return floor
+        scores = np.array([score for _, _, score in best])
+        self.related_bar = related_ratio * (float(np.median(scores)) + margin)
+        self.related = sorted((b for b in best if b[2] >= self.related_bar), key=lambda b: -b[2])
+        unrelated = scores[scores < self.related_bar]
+        if not len(unrelated):   # every recording matches another: fall back to all of them
+            unrelated = scores
+        return float(np.quantile(unrelated, quantile)) + margin
 
     def find(self, track: Audio) -> list[Segment]:
         """Every stretch of the track that lines up with a catalog recording.
@@ -217,10 +250,47 @@ class SampleFinder:
         it in time) extend it. A sample's edges and the stretches where
         other material covers it give little evidence on their own, and
         would otherwise be cut off."""
+        segments, _ = self._find(track)
+        return segments
+
+    def _track_floors(self, candidates: Sequence[Alignment]) -> dict[str, float]:
+        """Floors raised for references this track matches unusually often.
+
+        Stray matches are mostly two hashes, fewer are three, fewer again
+        four: the counts fall off by a steady factor. That factor and the
+        number of two-hash matches say how strong the strongest stray is
+        likely to be. For each reference with enough weak matches to
+        measure (ten or more), the floor is raised until fewer than
+        `stray_budget` strays are expected above it.
+
+        Only matches of exactly two and three hashes are counted, so real
+        uses, which score far higher, do not inflate the estimate."""
+        twos: dict[str, int] = {}
+        threes: dict[str, int] = {}
+        for c in candidates:
+            if round(c.score) == 2:
+                twos[c.track_id] = twos.get(c.track_id, 0) + 1
+            elif round(c.score) == 3:
+                threes[c.track_id] = threes.get(c.track_id, 0) + 1
+        raised = {}
+        for reference, n2 in twos.items():
+            if n2 < 10:
+                continue
+            decay = float(np.clip(threes.get(reference, 0) / n2, 0.05, 0.6))
+            # expected strays scoring above f: n2 * decay**(f - 1) / (1 - decay)
+            floor = 1.0 + np.log(self.stray_budget * (1 - decay) / n2) / np.log(decay)
+            floor = float(np.ceil(floor))
+            if floor > self.floor:
+                raised[reference] = floor
+        return raised
+
+    def _find(self, track: Audio) -> tuple[list[Segment], dict[str, float]]:
+        candidates = self._candidates(track)
+        raised = self._track_floors(candidates)
         strong: list[Alignment] = []
         weak: list[Alignment] = []
-        for hit in self._candidates(track):
-            (strong if hit.score > self.floor else weak).append(hit)
+        for hit in candidates:
+            (strong if hit.score > raised.get(hit.track_id, self.floor) else weak).append(hit)
 
         def continues(segment: Segment, hit: Alignment) -> bool:
             return (
@@ -269,7 +339,7 @@ class SampleFinder:
             # assembled from scraps that do not hold together fails it.
             if segment.strength is None or segment.strength > 0:
                 verified.append(segment)
-        return sorted(verified, key=lambda s: (s.track_start, s.reference))
+        return sorted(verified, key=lambda s: (s.track_start, s.reference)), raised
 
     def _strength(self, track: Audio, segment: Segment) -> float | None:
         """Evidence in the mix as a share of the evidence the same stretch
@@ -290,8 +360,9 @@ class SampleFinder:
         return float(min(in_mix / alone, 1.0)) if alone > 0 else None
 
     def report(self, track: Audio) -> AttributionReport:
-        segments = self.find(track)
-        report = AttributionReport(track.duration, segments, floor=self.floor, window_s=self.window_s)
+        segments, raised = self._find(track)
+        report = AttributionReport(track.duration, segments, floor=self.floor,
+                                   window_s=self.window_s, raised_floors=raised)
         for reference in sorted({s.reference for s in segments}):
             own = [s for s in segments if s.reference == reference]
             seconds = _union_seconds([(s.track_start, s.track_end) for s in own])

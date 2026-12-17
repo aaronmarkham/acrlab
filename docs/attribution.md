@@ -68,46 +68,57 @@ like a fair share should not be built on it.
    returns each run of matching hashes that agree on (recording, time
    offset), with the stretch of the track the run covers. `query` keeps
    only the strongest per recording, which hides repeated uses.
-2. **A measured floor.** Catalog recordings are run through the same
-   procedure against every recording but themselves. The floor is the
-   median of their strongest stray match, plus a margin.
-3. **Two thresholds.** A run must beat the floor to start a segment.
+2. **A floor measured on the catalog.** Catalog recordings are run through
+   the same procedure against every recording but themselves. Each one's
+   strongest stray match is noted, and the floor is the 95th percentile of
+   those plus a margin (`--floor-quantile`).
+3. **A floor raised by the track.** A track that resembles one catalog
+   recording, same ensemble, same key and tempo, throws far more stray
+   matches at it than any catalog pair predicted. Stray matches are mostly
+   two hashes, fewer three, fewer four, falling by a steady factor (about
+   a quarter per step where it could be measured). For each recording the
+   track matches weakly ten times or more, that factor and the count give
+   the strongest stray to expect, and the floor for that recording is
+   raised to it. The report lists these in `raised_floors`.
+4. **Two thresholds.** A run must beat the floor to start a segment.
    Weaker runs at the same offset then extend it, which recovers edges
    and stretches where other material covers the sample.
-4. **Echoes removed.** A stretch that comes from a recording also lines
+5. **Echoes removed.** A stretch that comes from a recording also lines
    up weakly with that recording's other verses. Those are dropped.
-5. **A second look.** Each segment's own audio is queried alone and must
+6. **A second look.** Each segment's own audio is queried alone and must
    still line up, or the segment is discarded.
 
 ### Related recordings
 
 Real catalogs contain recordings that share audio: alternate versions,
-two cuts from one session. `SampleFinder.related` lists pairs that match
-each other above the floor, and the command line prints them. In the ten
-bundled recordings it found one such pair, and that pair had been setting
-the floor for everything until the floor was changed from the maximum to
-the median.
+two cuts from one session. A pair is listed in `SampleFinder.related`
+only when its match is far outside the stray level, three times (median
++ margin), and such pairs take no part in setting the floor. The command
+line prints each pair with its evidence so it can be checked.
 
 ## How well it works
 
 `acrlab attribute --benchmark` plants clips at known places and scores
-what comes back. Nine bundled recordings, each in turn the host with the
-rest as the catalog; 81 planted samples per row. One factor changes per
-row from the baseline.
+what comes back. One factor changes per row from the baseline.
+
+### On the ten bundled recordings
+
+Each in turn the host with the other nine as the catalog; 90 planted
+samples per row.
 
 | condition | found | onset error | IoU | false / min | share error |
 |---|---|---|---|---|---|
-| baseline: 2 s, 6 dB under the host, unedited | 65% | 0.16 s | 0.83 | 0.00 | 8.5 pts |
-| 1 s long | 44% | 0.07 s | 0.79 | 0.00 | 6.1 pts |
-| 4 s long | 69% | 0.15 s | 0.85 | 0.00 | 14.3 pts |
-| 8 s long | 70% | 0.16 s | 0.87 | 0.00 | 22.2 pts |
-| as loud as the host | 90% | 0.06 s | 0.87 | 0.00 | 3.8 pts |
-| 12 dB under the host | 28% | 0.12 s | 0.82 | 0.00 | 14.7 pts |
-| low-pass 3 kHz + reverb | 48% | 0.13 s | 0.81 | 0.00 | 11.7 pts |
-| MP3 64k | 65% | 0.11 s | 0.84 | 0.00 | 8.2 pts |
+| baseline: 2 s, 6 dB under the host, unedited | 56% | 0.05 s | 0.86 | 0.00 | 10.1 pts |
+| 1 s long | 37% | 0.12 s | 0.79 | 0.00 | 6.9 pts |
+| 4 s long | 68% | 0.12 s | 0.86 | 0.07 | 14.9 pts |
+| 8 s long | 77% | 0.16 s | 0.85 | 0.00 | 21.5 pts |
+| as loud as the host | 91% | 0.09 s | 0.87 | 0.00 | 4.0 pts |
+| 12 dB under the host | 26% | 0.10 s | 0.82 | 0.00 | 15.3 pts |
+| low-pass 3 kHz + reverb | 39% | 0.20 s | 0.77 | 0.00 | 13.4 pts |
+| MP3 64k | 70% | 0.11 s | 0.83 | 0.00 | 7.4 pts |
 | pitch +1 semitone | 0% | - | - | 0.00 | 19.9 pts |
-| speed +5% | 0% | - | - | 0.07 | 18.9 pts |
-| looped: one 2 s excerpt, three times | 63% | 0.09 s | 0.86 | 0.00 | 8.2 pts |
+| speed +5% | 0% | - | - | 0.00 | 19.0 pts |
+| looped: one 2 s excerpt, three times | 62% | 0.06 s | 0.83 | 0.00 | 9.3 pts |
 | nothing planted | - | - | - | 0.00 | 0.0 pts |
 
 `found`: planted samples located (a reported segment for the right
@@ -115,38 +126,72 @@ recording covering at least half). `onset error`: median, for located
 samples. `share error`: mean gap between reported and true attributed
 share of the track, in percentage points.
 
-Reading it:
+**These ten recordings are too few and too alike to stand on their own.**
+They are public-domain band and choral pieces, 30 seconds each, and the
+method was developed on them.
 
-- **What it finds, it places well.** Onsets within about 0.15 s, and no
-  false segments in about 40 minutes of audio with nothing planted in it.
-- **It misses a lot.** A third of 2-second samples at -6 dB, most at
-  -12 dB, and over half of 1-second hits. The share error is almost all
+### On a larger, more varied catalog (earlier version)
+
+In review, an earlier version of this code was run on 40 permissively
+licensed FMA-small tracks of mixed genres (288 planted samples per row).
+That version set the floor at the median with no per-track adjustment:
+
+| condition | found | false / min |
+|---|---|---|
+| baseline: 2 s, 6 dB under the host | 44% | 0.13 |
+| as loud as the host | 87% | 0.13 |
+| 12 dB under the host | 16% | 0.15 |
+| 1 s long | 32% | 0.21 |
+| pitch +1 semitone | <1% | 0.23 |
+| nothing planted | - | 0.19 |
+
+So on varied music recall was about 20 points lower than on the bundled
+set, and it did report false segments: roughly one every five minutes
+with nothing planted. The 95th-percentile floor and the per-track floor
+were added in response. They remove the false segments on the bundled
+set without costing recall there. **They have not been run on the FMA
+set**, so whether they fix it, and what they cost in recall on varied
+music, is not known.
+
+### Reading it
+
+- **What it finds, it places well.** Onsets within about 0.15 s.
+- **It misses a lot.** Roughly half of 2-second samples at -6 dB, most at
+  -12 dB, and most 1-second hits. The share error is almost all
   under-reporting: what is missed is counted as unattributed.
 - **Pitched or re-timed samples are invisible.** Landmark hashes do not
   survive either edit, and that is how samples are usually used.
-- **Long samples are not easier.** Under other material the matching
-  hashes come in scraps more than a second apart, and no scrap clears the
-  floor alone.
+- **False segments are a function of the catalog.** None on ten similar
+  recordings; one every five minutes on forty varied ones before the
+  floor changes.
 
 ### How far to trust these numbers
 
 - A planted clip is a clean excerpt added on top of unrelated audio. A
   real sample is chopped, processed and mixed into a production. Treat
-  the table as an upper bound.
-- Nine public-domain recordings of similar style, 30 seconds each.
-- The settings (gap between pooled runs, the second look) were chosen
-  while looking at benchmark results with other random placements. The
-  table above is from placements not used for that, and agrees with
-  them, but the recordings are the same.
-- The floor is a loose bound, not a calibrated false-positive rate.
+  the tables as an upper bound.
+- Every setting here was chosen while looking at the bundled recordings:
+  the gap between pooled runs, the second look, and the per-track floor,
+  whose fall-off model comes from two of those ten. The bundled table
+  uses placements not looked at before the code was frozen, but the
+  recordings are the same.
+- Neither floor is a calibrated false-positive rate.
+
+### A correction
+
+An earlier version of this page and of the pull request said two bundled
+recordings, "Die Stem van Suid-Afrika" and "Nkosi Sikelel' iAfrika",
+share audio. That was not established. Their best match is five or six
+hashes, which the larger run showed is within the stray level. What is
+true is that each throws four to five times as many weak matches at the
+other as other pairs do, which is what the per-track floor now handles.
 
 ### What was tried and not adopted
 
 A denser fingerprint (smaller peak neighbourhood, more pairs per peak)
-raised recall to about 90% at -6 dB, and brought 3 to 5 false segments a
-minute: recordings of similar instrumentation line up by coincidence at
-many offsets, and a fixed floor does not hold. It needs a floor that
-adapts to the track being examined before it is usable.
+raised recall to about 90% at -6 dB and brought 3 to 5 false segments a
+minute. That was before the per-track floor existed, so it is worth
+trying again.
 
 ## Limits
 

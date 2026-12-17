@@ -396,7 +396,7 @@ def _bench(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 def _attribute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Where catalog audio appears inside a track, or the planted-sample benchmark."""
     def make_finder(catalog):
-        return SampleFinder(FingerprintIndex(), catalog)
+        return SampleFinder(FingerprintIndex(), catalog, quantile=args.floor_quantile)
 
     if args.catalog:
         catalog, unreadable = load_folder(args.catalog, args.limit,
@@ -414,7 +414,9 @@ def _attribute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Non
         print(f"{len(catalog) - len(dropped)} recordings, each in turn the host with the rest as catalog; "
               f"3 samples planted per case, {args.repeats} placement(s)")
         if dropped:
-            print(f"left out because they share audio with another recording: {', '.join(dropped)}")
+            pairs = "; ".join(f"{a} and {b} ({score:g} hashes)"
+                              for a, b, score in make_finder(catalog).related if a < b)
+            print(f"left out as sharing audio with another recording: {', '.join(dropped)} [{pairs}]")
         print("\n" + format_benchmark(rows))
         return
 
@@ -435,9 +437,10 @@ def _attribute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Non
         print(f"\nallocation by {args.rule}: "
               + ", ".join(f"{name} {share:.1%}" for name, share in shares.items()))
     for name, other, score in finder.related:
-        print(f"note: catalog recordings {name} and {other} match each other "
-              f"(evidence {score:g}, floor {finder.floor:g}); they may share audio",
-              file=sys.stderr)
+        if name < other:
+            print(f"note: catalog recordings {name} and {other} match each other "
+                  f"({score:g} hashes; unrelated recordings stay under {finder.related_bar:g}); "
+                  "they probably share audio", file=sys.stderr)
 
 
 def _recipe(args: argparse.Namespace) -> None:
@@ -636,6 +639,11 @@ def main(argv: list[str] | None = None) -> None:
     attribute.add_argument("--json", action="store_true", help="machine-readable output, every rule")
     attribute.add_argument("--benchmark", action="store_true",
                            help="plant samples at known places and score what is found")
+    attribute.add_argument(
+        "--floor-quantile", type=float, default=0.95,
+        help="how strict the floor is: quantile of stray matches between catalog recordings "
+             "(default 0.95; lower finds more and reports more that is false)",
+    )
     attribute.add_argument("--repeats", type=int, default=3, help="placements per benchmark case")
     attribute.add_argument("--seed", type=int, default=1, help="benchmark placements")
 

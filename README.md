@@ -325,12 +325,15 @@ acrlab attribute --benchmark      # plant samples at known places and score what
 ```
 
 It reports each use with timecodes in the track and in the source,
-repeated uses as loops, and shares under a chosen allocation rule. On the
-planted-sample benchmark it places what it finds within about 0.15 s and
-reported no false segments, but it finds only 65% of 2-second samples
-mixed 6 dB under another recording, and none that are pitched or re-timed.
-[docs/attribution.md](docs/attribution.md) has the full table and the
-limits.
+repeated uses as loops, and shares under a chosen allocation rule. On a
+planted-sample benchmark it places what it finds within about 0.15 s, but
+it finds only about half of 2-second samples mixed 6 dB under another
+recording (56% on the ten bundled recordings, 44% on forty varied tracks
+with an earlier version) and none that are pitched or re-timed. It
+reported no false segments on the bundled set; the earlier version
+reported about one every five minutes on the varied one, and the fix has
+not been rerun there. [docs/attribution.md](docs/attribution.md) has the
+tables and the limits.
 
 ## Layout
 

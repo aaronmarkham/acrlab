@@ -37,6 +37,7 @@ from .chain import (
     save_recipe,
 )
 from .degrade import default_suite, identity
+from .demosite import build_site, make_server
 from .evaluate import evaluate_fingerprinter, format_table, format_terminal_table
 from .fma import FmaDataset
 from .embedding import EmbeddingIndex, spectral_embedder
@@ -452,6 +453,57 @@ def _attribute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Non
                   "they probably share audio", file=sys.stderr)
 
 
+def _bundled_info() -> dict[str, dict]:
+    """Titles, licences and source pages of the bundled clips, for the credits."""
+    path = Path(__file__).resolve().parents[2] / "data" / "quick_samples" / "SOURCES.json"
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {Path(row["file"]).stem: {
+        "title": str(row.get("title", "")).rsplit(".", 1)[0],
+        "license": row.get("license"), "page": row.get("source_page"),
+    } for row in rows if isinstance(row, dict) and row.get("file")}
+
+
+def _demo_site(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Build the one-screen attribution page, and serve it on request."""
+    out = Path(args.out)
+    if args.catalog:
+        recordings, unreadable = load_folder(args.catalog, args.limit)
+        for path, error in unreadable:
+            print(f"Skipping unreadable audio {path}: {error}", file=sys.stderr)
+        info = {}
+    else:
+        recordings, info = default_background(), _bundled_info()
+    bundled = ("02-blow-the-man-down", "01-anchors-aweigh", "05-drunken-sailor")
+    picks = dict(zip(("host", "hook", "passage"), bundled)) if all(n in recordings for n in bundled) else {}
+    picks.update({k: v for k in ("host", "hook", "passage") if (v := getattr(args, k))})
+    if not args.no_build:
+        try:
+            index = build_site(out, recordings, info=info, progress=print,
+                               levels=(-6, 0) if args.quick else (-12, -9, -6, -3, 0), **picks)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(f"\nwrote {index}")
+    elif not (out / "index.html").is_file():
+        parser.error(f"nothing built in {out}; run without --no-build first")
+    if not args.serve:
+        print(f"open it with: acrlab demo-site --out {out} --no-build --serve")
+        return
+    try:
+        server = make_server(out, args.port)
+    except OSError as exc:
+        parser.error(f"cannot listen on port {args.port}: {exc}")
+    print(f"serving http://127.0.0.1:{server.server_address[1]}/  (Ctrl-C to stop)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
 def _recipe(args: argparse.Namespace) -> None:
     if args.action == "steps":
         print(describe_steps())
@@ -656,6 +708,20 @@ def main(argv: list[str] | None = None) -> None:
     attribute.add_argument("--repeats", type=int, default=3, help="placements per benchmark case")
     attribute.add_argument("--seed", type=int, default=1, help="benchmark placements")
 
+    site = sub.add_parser(
+        "demo-site", help="build a local web page that demos sample attribution"
+    )
+    site.add_argument("--out", default="acrlab-demo-site", help="folder to write (default: acrlab-demo-site)")
+    site.add_argument("--catalog", help="folder of recordings to use (default: bundled clips)")
+    site.add_argument("--limit", type=int, help="most recordings to load from --catalog")
+    site.add_argument("--host", help="recording the samples go into (default: first by name)")
+    site.add_argument("--hook", help="recording the short repeated sample comes from")
+    site.add_argument("--passage", help="recording the long sample comes from")
+    site.add_argument("--quick", action="store_true", help="two levels only; a faster build")
+    site.add_argument("--serve", action="store_true", help="serve the page on this machine after building")
+    site.add_argument("--no-build", action="store_true", help="with --serve: reuse what is already in --out")
+    site.add_argument("--port", type=int, default=8000, help="port for --serve (default: 8000)")
+
     recipe = sub.add_parser("recipe", help="list, show and save transformation recipes")
     recipe.add_argument("action", choices=("list", "show", "save", "steps"))
     recipe.add_argument("name", nargs="?", help="recipe name (show, save)")
@@ -683,6 +749,11 @@ def main(argv: list[str] | None = None) -> None:
             try:
                 _attribute(args, parser)
             except (ValueError, OSError, RuntimeError) as exc:
+                parser.error(str(exc))
+        elif args.command == "demo-site":
+            try:
+                _demo_site(args, parser)
+            except (OSError, RuntimeError) as exc:
                 parser.error(str(exc))
         elif args.command == "bench":
             try:

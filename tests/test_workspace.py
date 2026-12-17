@@ -330,6 +330,12 @@ def test_builder_http_api(folder, tmp_path):
         assert call("/api/layouts", {"name": "hook-test", "layout": layout, "overwrite": True})[0] == 200
         assert call("/api/layouts", {"name": "../x", "layout": layout})[0] == 400
         assert call("/api/layouts", {"name": "y", "layout": dict(layout, song="../../etc/passwd")})[0] == 404
+        # a layout that names a built or uploaded file could not be rerun later, so it is not saved
+        status, body = call("/api/layouts", {"name": "temp-song", "layout": dict(layout, song="opened/test-1.wav")})
+        assert status == 400 and "temporary file" in body["error"]
+        temp_source = {"song": "000002.wav", "samples": [dict(layout["samples"][0], source="opened/test-1.wav")]}
+        assert call("/api/layouts", {"name": "temp-source", "layout": temp_source})[0] == 400
+        assert call("/api/plant", temp_source)[0] == 200          # building with one is still fine
         assert sorted(p.name for p in (tmp_path / "layouts").iterdir()) == ["hook-test.json"]
         status, loaded = call("/api/layout?name=hook-test")
         assert status == 200 and loaded["samples"][0]["at"] == 8.0 and loaded["missing"] == []

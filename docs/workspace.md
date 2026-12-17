@@ -60,6 +60,9 @@ Things to know:
 pick a different song, and run the same samples on it. A layout refers to
 files by their path under the data folder, so it loads in any workspace
 opened on the same folder; files it cannot find are left out and named.
+A layout that uses an opened, uploaded or built file is not saved: those
+files are temporary, so the layout could not be run again. You can still
+build with them.
 
 ## The catalog
 

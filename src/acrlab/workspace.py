@@ -642,6 +642,12 @@ class WorkspaceHandler(RangeHandler):
                 layout.name = body.get("name", "")
                 for p in [layout.song, *(q.source for q in layout.samples)]:
                     self.workspace.path(p)              # only files this workspace knows
+                    if p.startswith(OPENED):
+                        # Opened, uploaded and built files are gone after a restart
+                        # (built ones sooner), so the layout could not be run again.
+                        raise ValueError(
+                            f"{self.workspace.info(p)['name']} is a temporary file (opened, uploaded "
+                            "or built here). Save layouts that use files from the data folder.")
                 save_layout(layout, self.workspace.layouts, overwrite=bool(body.get("overwrite")))
                 self._json({"name": layout.name, "layouts": list_layouts(self.workspace.layouts)})
         except KeyError as exc:

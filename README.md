@@ -371,14 +371,16 @@ acrlab demo-site --serve                         # a fixed demo, built from the 
 |---|---|---|
 | Audio | any folder, plus any file you open | the bundled clips, or `--catalog` |
 | Results | run when you pick a file | built ahead for a grid of settings |
-| Shows | library with search, per-source timeline, shares | added vs reported, level and edit controls, shares |
+| Shows | library with search, per-source timeline, shares, test-track builder | added vs reported, level and edit controls, shares |
 | Use it to | look at real tracks | see where the method works and where it fails |
 
 In the workspace the catalog is the first `--limit` files (200 by
 default), held in memory; 200 FMA-small MP3s were ready in about half a
 minute. With an FMA `tracks.csv` in or beside the folder, files show
-artist, title and genre. Building a test track from the page (pick a
-region, place it, edit, run) is not there yet.
+artist, title and genre. The same page builds test tracks: mark a region
+in one file, place it in another at a level and with an edit of your
+choosing, and see whether it is found. Layouts save as JSON and can be
+re-run on other songs.
 
 See [docs/workspace.md](docs/workspace.md) and
 [docs/demo-site.md](docs/demo-site.md).

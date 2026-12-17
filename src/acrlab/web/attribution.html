@@ -136,7 +136,7 @@ const COLOR = {[HOOK]: "--src-a", [LIFT]: "--src-b"};
 const $ = id => document.getElementById(id);
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const colorOf = ref => css(COLOR[ref] || "--miss");
-const tc = s => { const m = Math.floor(s / 60), r = s - 60 * m; return m + ":" + (r < 10 ? "0" : "") + r.toFixed(2); };
+const tc = s => { const c = Math.round(s * 100), m = Math.floor(c / 6000), r = (c - 6000 * m) / 100; return m + ":" + (r < 10 ? "0" : "") + r.toFixed(2); };
 const pct = v => (100 * v).toFixed(v > 0 && v < 0.0995 ? 1 : 0) + "%";
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 

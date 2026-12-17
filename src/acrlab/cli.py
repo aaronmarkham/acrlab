@@ -511,7 +511,7 @@ def _workspace(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Non
     if not data.is_dir():
         parser.error("give --data DIR, a folder of audio (the bundled clips are only in a repository checkout)")
     try:
-        workspace = Workspace(data, limit=args.limit, opened=args.audio)
+        workspace = Workspace(data, limit=args.limit, opened=args.audio, layouts=args.layouts)
         server = make_workspace_server(workspace, args.port)
     except ValueError as exc:
         parser.error(str(exc))
@@ -757,6 +757,7 @@ def main(argv: list[str] | None = None) -> None:
     work.add_argument("--limit", type=int, default=200,
                       help="most recordings to load as the catalog (default 200; 0 for all)")
     work.add_argument("--port", type=int, default=8000, help="port to listen on (default: 8000)")
+    work.add_argument("--layouts", help="folder for saved test layouts (default: ACRLAB_LAYOUT_DIR, else ./layouts)")
 
     recipe = sub.add_parser("recipe", help="list, show and save transformation recipes")
     recipe.add_argument("action", choices=("list", "show", "save", "steps"))

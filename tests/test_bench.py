@@ -176,6 +176,43 @@ def test_scoring_stage_verdicts(track, background):
     assert uncalibrated.note == "no threshold set: scores only" and uncalibrated.clean > 0
 
 
+def test_a_copy_of_the_track_in_the_background_is_left_out(track, background):
+    """Benching your own variant of a recording that is also in the
+    background: left in, the copy is the runner-up and sets the floor."""
+    variant = parse_chain("gain=-3,noise=40")(track)          # a re-levelled, slightly noisy copy
+    crowded = {**background, "the-original": variant}
+    chain = parse_chain("noise=20")
+
+    kept = bench_track(track, chain, background=crowded, start_s=4, duration_s=8,
+                       detectors=select_detectors("landmark"), drop_duplicates=False)
+    row = kept.rows[0]
+    assert row.floor > 0.3 * row.clean and not row.detected       # measured against the copy
+    assert kept.dropped_background == [] and kept.n_background == 5
+
+    result = bench_track(track, chain, background=crowded, start_s=4, duration_s=8,
+                         detectors=select_detectors("landmark"))
+    assert [name for name, _, _ in result.dropped_background] == ["the-original"]
+    name, score, own = result.dropped_background[0]
+    assert score >= 0.5 * own and result.n_background == 4
+    assert result.rows[0].detected and result.rows[0].floor < 0.05 * result.rows[0].clean
+    assert "left out of the background: the-original" in format_bench(result)
+    assert "the-original" in crowded                               # the caller's dict is untouched
+
+    clean = bench_track(track, chain, background=background, start_s=4, duration_s=8,
+                        detectors=select_detectors("landmark"))
+    assert clean.dropped_background == [] and clean.rows[0].floor == result.rows[0].floor
+
+    only_copy = bench_track(track, chain, background={"copy": track}, duration_s=8,
+                            detectors=select_detectors("landmark"))
+    assert only_copy.n_background == 0 and "nothing is left to rank against" in format_bench(only_copy)
+    assert bench.near_duplicates(track, crop_first(track), {}) == []
+
+
+def crop_first(audio):
+    from acrlab.audio import crop
+    return crop(audio, 0.0, 5.0)
+
+
 def test_unavailable_detectors_are_skipped_with_a_reason(track, background):
     def missing():
         raise ModuleNotFoundError("No module named 'audioseal'")

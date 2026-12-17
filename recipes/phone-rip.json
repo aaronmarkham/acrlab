@@ -1,0 +1,6 @@
+{
+  "acrlab_recipe": 1,
+  "name": "phone-rip",
+  "chain": "highpass=300,lowpass=3400,reverb=0.3,noise=25,mp3=64k",
+  "notes": "Played through a speaker and re-recorded: narrow band, room, noise, re-encode."
+}

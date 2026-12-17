@@ -1,0 +1,6 @@
+{
+  "acrlab_recipe": 1,
+  "name": "pitch-nudge",
+  "chain": "pitch=0.5,tempo=1.03",
+  "notes": "Small pitch and tempo offsets, hard to notice without the original to compare."
+}

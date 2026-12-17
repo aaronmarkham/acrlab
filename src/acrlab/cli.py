@@ -7,10 +7,23 @@ import re
 import shutil
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 
 from .audio import crop, load
-from .degrade import default_suite
+from .chain import (
+    Chain,
+    ChainError,
+    ChainWarning,
+    Recipe,
+    describe_steps,
+    list_recipes,
+    load_recipe,
+    parse_chain,
+    recipe_dir,
+    save_recipe,
+)
+from .degrade import default_suite, identity
 from .evaluate import evaluate_fingerprinter, format_table, format_terminal_table
 from .fma import FmaDataset
 from .embedding import EmbeddingIndex, spectral_embedder
@@ -95,11 +108,17 @@ def _report(
     fpr: float,
     matcher: str = "landmark",
     output_format: str = "terminal",
+    candidate: tuple[str, Chain] | None = None,
 ) -> None:
     index = MATCHERS[matcher]()
     for track_id, audio in references.items():
         index.add(track_id, audio)
-    rows = evaluate_fingerprinter(index, references, distractors, fpr=fpr)
+    suite = None
+    if candidate is not None:
+        name, chain = candidate
+        sample_rate = next(iter(references.values())).sr
+        suite = {"clean": identity, _candidate_label(name, chain, sample_rate): chain}
+    rows = evaluate_fingerprinter(index, references, distractors, suite=suite, fpr=fpr)
     if output_format == "markdown":
         print(f"{matcher}: {len(references)} reference tracks, {len(distractors)} distractors\n")
         print(format_table(rows, fpr))
@@ -151,18 +170,76 @@ def _save_pair(
     return original_out, degraded_out
 
 
+def _candidate(args: argparse.Namespace) -> tuple[str, Chain] | None:
+    """The transformation named by --chain or --recipe, as (row name, chain)."""
+    if getattr(args, "chain", None) and getattr(args, "recipe", None):
+        raise ChainError("use --chain or --recipe, not both")
+    if getattr(args, "recipe", None):
+        recipe = load_recipe(args.recipe, getattr(args, "recipe_dir", None))
+        return recipe.name, recipe.chain
+    if getattr(args, "chain", None):
+        chain = parse_chain(args.chain)
+        return str(chain), chain
+    return None
+
+
+def _warn_limits(chain: Chain, sample_rate: int) -> list[str]:
+    """Say on stderr which steps do less than they claim at this rate."""
+    messages = chain.limits(sample_rate)
+    for message in messages:
+        print(f"acrlab: warning: {message}", file=sys.stderr)
+    return messages
+
+
+def _candidate_label(name: str, chain: Chain, sample_rate: int) -> str:
+    """Row label for a candidate. A step that does nothing at this rate is
+    named in the label, so a row equal to `clean` cannot pass for a result."""
+    messages = _warn_limits(chain, sample_rate)
+    if not messages:
+        return name
+    rate = f"{sample_rate / 1000:g} kHz"
+    if chain.is_noop(sample_rate):
+        return f"{name} (no-op at {rate})"
+    affected = ", ".join(message.split(" ")[0] for message in messages)
+    return f"{name} ({affected} limited at {rate})"
+
+
+def _save_recipe_interactive(chain: Chain, directory, name: str | None = None) -> None:
+    name = name or input("recipe name> ").strip()
+    if not name:
+        return
+    try:
+        path = save_recipe(Recipe(name, chain), directory)
+    except ChainError as exc:
+        if "already exists" not in str(exc) or input("overwrite? [y/N] ").strip().lower() != "y":
+            print(exc)
+            return
+        path = save_recipe(Recipe(name, chain), directory, overwrite=True)
+    print(f"Saved recipe {name}: {chain}  ({path})")
+
+
 def _audition(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     suite = default_suite()
     if args.list_effects:
         print("\n".join(suite))
+        print("\nChain steps (--chain name=value,name=value):\n" + describe_steps())
         return
 
-    effect_name = args.effect
-    if effect_name is None:
-        if sys.stdin.isatty() and not args.no_interactive:
-            effect_name = _choose_effect(list(suite))
-        else:
-            effect_name = "speed +5%"
+    candidate = _candidate(args)
+    if candidate is not None and args.effect:
+        parser.error("use --effect or a chain/recipe, not both")
+    chain: Chain | None = None
+    if candidate is not None:
+        effect_name, chain = candidate
+        effect = chain
+    else:
+        effect_name = args.effect
+        if effect_name is None:
+            if sys.stdin.isatty() and not args.no_interactive:
+                effect_name = _choose_effect(list(suite))
+            else:
+                effect_name = "speed +5%"
+        effect = suite[effect_name]
 
     if args.start < 0:
         parser.error("--start must be zero or greater")
@@ -182,7 +259,14 @@ def _audition(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None
         source_name = f"synthetic-{args.seed}"
 
     original = crop(audio, args.start, args.duration)
-    degraded = suite[effect_name](original)
+    if chain is not None:
+        _warn_limits(chain, original.sr)
+    degraded = effect(original)
+    if args.save_recipe:
+        if chain is None:
+            parser.error("--save-recipe needs --chain or --recipe")
+        save_recipe(Recipe(args.save_recipe, chain), args.recipe_dir, overwrite=args.force)
+        print(f"Saved recipe {args.save_recipe}: {chain}")
 
     with tempfile.TemporaryDirectory(prefix="acrlab-audition-") as tmp:
         original_path = write_wav(Path(tmp) / "original.wav", original)
@@ -198,19 +282,75 @@ def _audition(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None
 
         if args.no_interactive or not sys.stdin.isatty():
             return
+        menu = (
+            "[o] original  [d] degraded  [s] save audio  "
+            "[c] set chain  [+] add steps  [-] drop last step  [w] save recipe  [q] quit"
+        )
         while True:
-            choice = input("[o] original  [d] degraded  [s] save  [q] quit\n> ").strip().lower()
-            if choice in {"", "q"}:
+            if chain is not None:
+                print(f"chain: {chain}")
+            choice = input(f"{menu}\n> ").strip()
+            key = choice[:1].lower()
+            if key in {"", "q"}:
                 return
-            if choice == "o":
+            if key == "o":
                 play(original_path)
-            elif choice == "d":
+            elif key == "d":
                 play(degraded_path)
-            elif choice == "s":
+            elif key == "s":
                 destination = args.save_dir or Path.cwd() / "acrlab-audition"
                 _save_pair(destination, source_name, effect_name, original_path, degraded_path)
+            elif key in {"c", "+", "-"}:
+                # The text may follow the key ("c pitch=1,tempo=1.05") or be prompted for.
+                try:
+                    if key == "-":
+                        if chain is None or len(chain) < 2:
+                            print("Nothing to drop: the chain needs at least one step.")
+                            continue
+                        new_chain = chain.without_last()
+                    else:
+                        text = choice[1:].strip() or input("steps> ").strip()
+                        if not text:
+                            continue
+                        new_chain = (
+                            chain.then(text) if key == "+" and chain is not None
+                            else parse_chain(text)
+                        )
+                    new_audio = new_chain(original)
+                except (ChainError, RuntimeError) as exc:
+                    print(exc)
+                    continue
+                _warn_limits(new_chain, original.sr)
+                chain, degraded, effect_name = new_chain, new_audio, str(new_chain)
+                write_wav(degraded_path, degraded)
+                print(f"Playing {effect_name} ({degraded.duration:.2f}s)...")
+                play(degraded_path)
+            elif key == "w":
+                if chain is None:
+                    print("Presets are not chains; press [c] to build one first.")
+                else:
+                    _save_recipe_interactive(chain, args.recipe_dir, choice[1:].strip() or None)
             else:
-                print("Choose o, d, s, or q.")
+                print("Choose o, d, s, c, +, -, w, or q.")
+
+
+def _recipe(args: argparse.Namespace) -> None:
+    if args.action == "steps":
+        print(describe_steps())
+    elif args.action == "list":
+        recipes = list_recipes(args.recipe_dir)
+        if not recipes:
+            print(f"No recipes in {recipe_dir(args.recipe_dir)}.")
+        for recipe in recipes:
+            note = f"   # {recipe.notes}" if recipe.notes else ""
+            print(f"{recipe.name:<20}{recipe.chain}{note}")
+    elif args.action == "show":
+        recipe = load_recipe(args.name, args.recipe_dir)
+        print(f"name:  {recipe.name}\nchain: {recipe.chain}\nnotes: {recipe.notes}")
+    elif args.action == "save":
+        recipe = Recipe(args.name, parse_chain(args.steps), args.notes or "")
+        path = save_recipe(recipe, args.recipe_dir, overwrite=args.force)
+        print(f"Saved recipe {recipe.name}: {recipe.chain}  ({path})")
 
 
 VERSION_MATCHERS = {
@@ -309,6 +449,11 @@ def main(argv: list[str] | None = None) -> None:
     for command in (demo, ev, dataset, fma):
         command.add_argument("--matcher", choices=sorted(MATCHERS), default="landmark")
         command.add_argument(
+            "--chain", help="evaluate one stacked transformation, e.g. pitch=0.7,tempo=1.04"
+        )
+        command.add_argument("--recipe", help="evaluate a saved recipe (name or .json path)")
+        command.add_argument("--recipe-dir", help="recipe folder (default: ACRLAB_RECIPE_DIR or ./recipes)")
+        command.add_argument(
             "--format",
             dest="output_format",
             choices=("terminal", "markdown"),
@@ -340,14 +485,53 @@ def main(argv: list[str] | None = None) -> None:
     audition.add_argument("--duration", type=float, default=8.0, help="clip length in seconds")
     audition.add_argument("--seed", type=int, default=0, help="synthetic track seed")
     audition.add_argument("--save-dir", help="also save the original and degraded WAV files")
-    audition.add_argument("--list-effects", action="store_true", help="list available presets")
+    audition.add_argument(
+        "--list-effects", action="store_true", help="list presets and chain steps"
+    )
+    audition.add_argument(
+        "--chain", help="stacked transformation, e.g. pitch=0.7,tempo=1.04,mp3=64k"
+    )
+    audition.add_argument("--recipe", help="saved recipe to audition (name or .json path)")
+    audition.add_argument("--save-recipe", metavar="NAME", help="save the chain under this name")
+    audition.add_argument("--force", action="store_true", help="overwrite an existing recipe")
+    audition.add_argument("--recipe-dir", help="recipe folder (default: ACRLAB_RECIPE_DIR or ./recipes)")
     audition.add_argument(
         "--no-interactive", action="store_true", help="play each clip once without replay prompts"
     )
 
+    recipe = sub.add_parser("recipe", help="list, show and save transformation recipes")
+    recipe.add_argument("action", choices=("list", "show", "save", "steps"))
+    recipe.add_argument("name", nargs="?", help="recipe name (show, save)")
+    recipe.add_argument("steps", nargs="?", help="chain to save, e.g. pitch=0.7,tempo=1.04")
+    recipe.add_argument("--notes", help="what this recipe is for")
+    recipe.add_argument("--force", action="store_true", help="overwrite an existing recipe")
+    recipe.add_argument("--recipe-dir", help="recipe folder (default: ACRLAB_RECIPE_DIR or ./recipes)")
+
     args = parser.parse_args(argv)
+    # The CLI reports limited steps itself, in its own format.
+    warnings.simplefilter("ignore", ChainWarning)
     try:
-        if args.command == "eval-versions":
+        chosen = _candidate(args) if args.command in {
+            "demo", "eval-fp", "eval-dataset", "eval-fma"
+        } else None
+    except ChainError as exc:
+        parser.error(str(exc))
+    # Passed only when a chain or recipe was asked for, so a run without one
+    # calls _report exactly as before. With one, the report evaluates two
+    # rows, clean and the candidate, which keeps a catalog-scale run short
+    # enough to repeat while tinkering.
+    candidate = {"candidate": chosen} if chosen is not None else {}
+    try:
+        if args.command == "recipe":
+            if args.action in {"show", "save"} and not args.name:
+                parser.error(f"recipe {args.action} needs a name")
+            if args.action == "save" and not args.steps:
+                parser.error("recipe save needs a chain, e.g. pitch=0.7,tempo=1.04")
+            try:
+                _recipe(args)
+            except ChainError as exc:
+                parser.error(str(exc))
+        elif args.command == "eval-versions":
             if args.versions < 2:
                 parser.error("--versions must be at least 2")
             try:
@@ -357,7 +541,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.command == "demo":
             refs = {f"track{i:03d}": make_track(i) for i in range(args.tracks)}
             distractors = [make_track(10_000 + i) for i in range(args.tracks)]
-            _report(refs, distractors, args.fpr, args.matcher, args.output_format)
+            _report(refs, distractors, args.fpr, args.matcher, args.output_format, **candidate)
         elif args.command == "eval-fp":
             _report(
                 _load_dir(args.references),
@@ -365,6 +549,7 @@ def main(argv: list[str] | None = None) -> None:
                 args.fpr,
                 args.matcher,
                 args.output_format,
+                **candidate,
             )
         elif args.command == "eval-dataset":
             if not args.data_dir:
@@ -381,6 +566,7 @@ def main(argv: list[str] | None = None) -> None:
                 args.fpr,
                 args.matcher,
                 args.output_format,
+                **candidate,
             )
         elif args.command == "eval-fma":
             try:
@@ -416,9 +602,13 @@ def main(argv: list[str] | None = None) -> None:
                 args.fpr,
                 args.matcher,
                 args.output_format,
+                **candidate,
             )
         else:
-            _audition(args, parser)
+            try:
+                _audition(args, parser)
+            except ChainError as exc:
+                parser.error(str(exc))
     except PlaybackUnavailable as exc:
         parser.exit(1, f"acrlab: error: {exc}\n")
     except MissingExtra as exc:

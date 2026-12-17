@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import random
 import re
@@ -10,7 +11,19 @@ import tempfile
 import warnings
 from pathlib import Path
 
+from .attribute import ALLOCATION_RULES, SampleFinder, allocate, format_report
 from .audio import crop, load
+from .bench import (
+    BENCH_SR,
+    DETECTORS,
+    bench_set,
+    bench_track,
+    default_background,
+    format_bench,
+    format_set,
+    load_folder,
+    select_detectors,
+)
 from .chain import (
     Chain,
     ChainError,
@@ -28,6 +41,7 @@ from .evaluate import evaluate_fingerprinter, format_table, format_terminal_tabl
 from .fma import FmaDataset
 from .embedding import EmbeddingIndex, spectral_embedder
 from .fingerprint import FingerprintIndex
+from .planted import format_benchmark, related_recordings, run_benchmark
 from .playback import PlaybackUnavailable, play, write_wav
 from .synth import make_cover, make_song, make_track, render
 from .types import Audio
@@ -334,6 +348,101 @@ def _audition(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None
                 print("Choose o, d, s, c, +, -, w, or q.")
 
 
+def _bench(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Scoreboard for one candidate transformation, on a track or on a set."""
+    if args.list_detectors:
+        for detector in DETECTORS.values():
+            extra = "" if detector.default else "   (opt-in: needs weights or extras)"
+            print(f"{detector.name:<16}{detector.kind:<10}{detector.summary}{extra}")
+        return
+    candidate = _candidate(args)
+    if candidate is None:
+        parser.error("bench needs --chain or --recipe")
+    name, chain = candidate
+    _warn_limits(chain, BENCH_SR)
+    detectors = select_detectors(args.detectors)
+
+    if args.set:
+        if args.audio:
+            parser.error("give a track or --set, not both")
+        tracks, unreadable = load_folder(args.set, args.limit)
+        for path, error in unreadable:
+            print(f"Skipping unreadable audio {path}: {error}", file=sys.stderr)
+        result = bench_set(tracks, chain, detectors=detectors, duration_s=args.duration,
+                           seed=args.seed, transformation=name)
+        print(json.dumps(result.to_dict(), indent=2) if args.json else format_set(result))
+        return
+
+    if args.audio:
+        source = Path(args.audio)
+        track, track_name = load(source, sr=BENCH_SR), source.name
+    else:
+        source = None
+        track, track_name = make_track(args.seed, duration_s=30.0), f"synthetic-{args.seed}"
+    if args.background:
+        background, unreadable = load_folder(args.background, args.limit, exclude=source)
+        for path, error in unreadable:
+            print(f"Skipping unreadable audio {path}: {error}", file=sys.stderr)
+        if not background:
+            parser.error(f"no readable audio in {args.background}")
+    else:
+        background = default_background(exclude=source)
+    result = bench_track(track, chain, detectors=detectors, background=background,
+                         start_s=args.start, duration_s=args.duration,
+                         track_name=track_name, transformation=name)
+    print(json.dumps(result.to_dict(), indent=2) if args.json else format_bench(result))
+
+
+def _attribute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Where catalog audio appears inside a track, or the planted-sample benchmark."""
+    def make_finder(catalog):
+        return SampleFinder(FingerprintIndex(), catalog, quantile=args.floor_quantile)
+
+    if args.catalog:
+        catalog, unreadable = load_folder(args.catalog, args.limit,
+                                          exclude=args.audio if args.audio else None)
+        for path, error in unreadable:
+            print(f"Skipping unreadable audio {path}: {error}", file=sys.stderr)
+    else:
+        catalog = default_background(exclude=Path(args.audio) if args.audio else None)
+
+    if args.benchmark:
+        if args.audio:
+            parser.error("--benchmark takes no track; it plants samples in the catalog's own recordings")
+        dropped = related_recordings(catalog, make_finder)
+        rows = run_benchmark(catalog, make_finder, seed=args.seed, repeats=args.repeats)
+        print(f"{len(catalog) - len(dropped)} recordings, each in turn the host with the rest as catalog; "
+              f"3 samples planted per case, {args.repeats} placement(s)")
+        if dropped:
+            pairs = "; ".join(f"{a} and {b} ({score:g} hashes)"
+                              for a, b, score in make_finder(catalog).related if a < b)
+            print(f"left out as sharing audio with another recording: {', '.join(dropped)} [{pairs}]")
+        print("\n" + format_benchmark(rows))
+        return
+
+    if not args.audio:
+        parser.error("give a track, or --benchmark")
+    track = load(Path(args.audio), sr=BENCH_SR)
+    finder = make_finder(catalog)
+    report = finder.report(track)
+    if args.json:
+        payload = report.to_dict()
+        payload["allocation"] = {rule: allocate(report, rule) for rule in ALLOCATION_RULES}
+        payload["related_catalog_recordings"] = finder.related
+        print(json.dumps(payload, indent=2))
+        return
+    print(format_report(report, Path(args.audio).name))
+    if report.segments:
+        shares = allocate(report, args.rule)
+        print(f"\nallocation by {args.rule}: "
+              + ", ".join(f"{name} {share:.1%}" for name, share in shares.items()))
+    for name, other, score in finder.related:
+        if name < other:
+            print(f"note: catalog recordings {name} and {other} match each other "
+                  f"({score:g} hashes; unrelated recordings stay under {finder.related_bar:g}); "
+                  "they probably share audio", file=sys.stderr)
+
+
 def _recipe(args: argparse.Namespace) -> None:
     if args.action == "steps":
         print(describe_steps())
@@ -499,6 +608,45 @@ def main(argv: list[str] | None = None) -> None:
         "--no-interactive", action="store_true", help="play each clip once without replay prompts"
     )
 
+    bench = sub.add_parser(
+        "bench", help="score one transformation against every detector"
+    )
+    bench.add_argument("audio", nargs="?", help="track to transform; omit for a synthetic one")
+    bench.add_argument("--chain", help="stacked transformation, e.g. pitch=0.5,tempo=1.03")
+    bench.add_argument("--recipe", help="saved recipe (name or .json path)")
+    bench.add_argument("--recipe-dir", help="recipe folder (default: ACRLAB_RECIPE_DIR or ./recipes)")
+    bench.add_argument("--set", help="folder of tracks: report detection rates instead of one track")
+    bench.add_argument("--limit", type=int, help="most tracks to load from --set or --background")
+    bench.add_argument(
+        "--detectors", default="default",
+        help="comma-separated names, 'default' (no weights needed) or 'all'",
+    )
+    bench.add_argument("--list-detectors", action="store_true", help="list detectors and exit")
+    bench.add_argument("--background", help="folder of other recordings to rank the track against")
+    bench.add_argument("--start", type=float, default=0.0, help="clip start in seconds")
+    bench.add_argument("--duration", type=float, default=10.0, help="clip length in seconds")
+    bench.add_argument("--seed", type=int, default=0, help="clip positions for --set; synthetic track")
+    bench.add_argument("--json", action="store_true", help="machine-readable output")
+
+    attribute = sub.add_parser(
+        "attribute", help="find where catalog audio appears inside a track, and what share"
+    )
+    attribute.add_argument("audio", nargs="?", help="track to examine")
+    attribute.add_argument("--catalog", help="folder of recordings to look for (default: bundled clips)")
+    attribute.add_argument("--limit", type=int, help="most recordings to load from --catalog")
+    attribute.add_argument("--rule", choices=sorted(ALLOCATION_RULES), default="time",
+                           help="allocation rule to print (default: time)")
+    attribute.add_argument("--json", action="store_true", help="machine-readable output, every rule")
+    attribute.add_argument("--benchmark", action="store_true",
+                           help="plant samples at known places and score what is found")
+    attribute.add_argument(
+        "--floor-quantile", type=float, default=0.95,
+        help="how strict the floor is: quantile of stray matches between catalog recordings "
+             "(default 0.95; lower finds more and reports more that is false)",
+    )
+    attribute.add_argument("--repeats", type=int, default=3, help="placements per benchmark case")
+    attribute.add_argument("--seed", type=int, default=1, help="benchmark placements")
+
     recipe = sub.add_parser("recipe", help="list, show and save transformation recipes")
     recipe.add_argument("action", choices=("list", "show", "save", "steps"))
     recipe.add_argument("name", nargs="?", help="recipe name (show, save)")
@@ -522,7 +670,17 @@ def main(argv: list[str] | None = None) -> None:
     # enough to repeat while tinkering.
     candidate = {"candidate": chosen} if chosen is not None else {}
     try:
-        if args.command == "recipe":
+        if args.command == "attribute":
+            try:
+                _attribute(args, parser)
+            except (ValueError, OSError, RuntimeError) as exc:
+                parser.error(str(exc))
+        elif args.command == "bench":
+            try:
+                _bench(args, parser)
+            except (ChainError, ValueError, OSError, RuntimeError) as exc:
+                parser.error(str(exc))
+        elif args.command == "recipe":
             if args.action in {"show", "save"} and not args.name:
                 parser.error(f"recipe {args.action} needs a name")
             if args.action == "save" and not args.steps:

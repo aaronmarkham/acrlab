@@ -29,6 +29,22 @@ class Match:
     coverage: float     # share of the query that supports this match
 
 
+@dataclass
+class Alignment:
+    """One way a stretch of the query lines up with a reference.
+
+    `delta_s` is reference time minus query time along the alignment, so
+    query second t corresponds to reference second t + delta_s. A query
+    that uses the same reference material twice gives two alignments with
+    different deltas."""
+
+    track_id: str
+    delta_s: float
+    score: float
+    start_s: float      # where the aligned material starts in the query
+    end_s: float        # and where it ends
+
+
 class Matcher(Protocol):
     """Anything that indexes reference tracks and identifies queries."""
 
@@ -236,6 +252,60 @@ class FingerprintIndex:
             Match(self._tracks[key_tid[b]], float(votes[b]),
                   float(key_offset[b] * self.fp.frame_s), float(votes[b] / len(h)))
             for b in best
+        ]
+
+    def alignments(
+        self, audio: Audio, min_votes: int = 2, max_gap_s: float = 1.0
+    ) -> list[Alignment]:
+        """Every alignment of the query against the index, not only the
+        best one per track.
+
+        `query` keeps the strongest (track, offset) per track. This returns
+        each run of matching hashes that agree on (track, offset), with the
+        stretch of the query the run covers. That is what locates a sample
+        inside a longer track and separates repeated uses of it.
+
+        Hashes with the same track and offset are split into runs wherever
+        consecutive ones are more than `max_gap_s` apart, and runs with
+        fewer than `min_votes` hashes are dropped. Without the split, one
+        stray coincidence seconds away would stretch a run's extent to
+        reach it. Offsets are exact; a caller that expects timing drift
+        should merge neighbouring offsets."""
+        h, t = self.fp.hashes(audio)
+        index_hash, index_tid, index_frame = self._snapshot()
+        if len(h) == 0 or len(index_hash) == 0:
+            return []
+        lo = np.searchsorted(index_hash, h, side="left")
+        counts = np.searchsorted(index_hash, h, side="right") - lo
+        total = int(counts.sum())
+        if total == 0:
+            return []
+        run_start = np.cumsum(counts) - counts
+        rows = np.repeat(lo - run_start, counts) + np.arange(total)
+        tid = index_tid[rows].astype(np.int64)
+        anchor = np.repeat(t, counts)
+        target = anchor + np.repeat(h & 63, counts)     # low 6 bits: frames from anchor to target peak
+        offset = index_frame[rows].astype(np.int64) - anchor
+        low = int(offset.min())
+        span = int(offset.max()) - low + 1
+        key = tid * span + (offset - low)
+
+        order = np.lexsort((anchor, key))
+        key, anchor, target = key[order], anchor[order], target[order]
+        frame_s = self.fp.frame_s
+        new_run = np.r_[True, (key[1:] != key[:-1])
+                        | (anchor[1:] - anchor[:-1] > max_gap_s / frame_s)]
+        starts = np.nonzero(new_run)[0]
+        votes = np.diff(np.r_[starts, len(key)])
+        last = np.maximum.reduceat(target, starts)
+        keep = np.nonzero(votes >= min_votes)[0]
+        return [
+            Alignment(
+                self._tracks[int(key[starts[k]] // span)],
+                float((key[starts[k]] % span + low) * frame_s),
+                float(votes[k]), float(anchor[starts[k]] * frame_s), float(last[k] * frame_s),
+            )
+            for k in keep
         ]
 
     @staticmethod

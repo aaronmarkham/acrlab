@@ -134,8 +134,9 @@ def test_eval_fma_uses_training_references_and_test_distractors(monkeypatch):
     captured = {}
 
     class FakeDataset:
-        def __init__(self, root, cache_dir=None):
+        def __init__(self, root, cache_dir=None, **options):
             captured.update(root=root, cache_dir=cache_dir)
+            captured.update(options)
 
         def iter_audio(self, split, limit, seed=None):
             captured[f"{split}_seed"] = seed
@@ -165,6 +166,7 @@ def test_eval_fma_uses_training_references_and_test_distractors(monkeypatch):
         "distractors": 1,
         "matcher": "spectral",
         "output_format": "markdown",
+        "sample_rate": 16000,
     }
 
 
@@ -183,3 +185,52 @@ def test_eval_fma_runs_end_to_end_on_fixture(tmp_path, capsys):
     output = capsys.readouterr().out
     assert "AUDIO FINGERPRINT ROBUSTNESS" in output
     assert "1 reference · 1 distractor" in output
+
+
+def test_permissive_only_keeps_licences_without_nc_or_nd(tmp_path):
+    metadata_dir = tmp_path / "fma_metadata"
+    metadata_dir.mkdir(parents=True)
+    rows = [
+        (2, "training", "small", "Attribution"),
+        (3, "training", "small", "Attribution-NonCommercial-ShareAlike 3.0 International"),
+        (4, "training", "small", "Creative Commons Attribution-NonCommercial-NoDerivatives 4.0"),
+        (5, "training", "small", "Attribution-ShareAlike"),
+        (6, "test", "small", "Attribution-Noncommercial-No Derivative Works 3.0 United States"),
+        (7, "test", "small", "Public Domain Mark 1.0"),
+    ]
+    with (metadata_dir / "tracks.csv").open("w", newline="", encoding="utf-8") as output:
+        writer = csv.writer(output)
+        writer.writerow(["", "set", "set", "track"])
+        writer.writerow(["", "split", "subset", "license"])
+        writer.writerow(["track_id", "", "", ""])
+        writer.writerows(rows)
+    (tmp_path / "fma_small").mkdir()
+
+    everything = FmaDataset(tmp_path)
+    permissive = FmaDataset(tmp_path, permissive_only=True)
+
+    assert [t.track_id for t in everything.records("training")] == [2, 3, 4, 5]
+    assert [t.track_id for t in permissive.records("training")] == [2, 5]
+    assert [t.track_id for t in permissive.records("test")] == [7]
+
+
+def test_permissive_only_needs_the_license_column(tmp_path):
+    write_metadata(tmp_path, [(2, "training", "small")])
+    (tmp_path / "fma_small").mkdir()
+    with pytest.raises(ValueError, match="license"):
+        FmaDataset(tmp_path, permissive_only=True).records("training")
+
+
+def test_license_allow_list_fails_closed():
+    from acrlab.fma import is_permissive
+    assert is_permissive("Attribution")
+    assert is_permissive("Attribution 2.0 UK: England ")  # FMA's trailing space
+    assert is_permissive("Public Domain Mark 1.0")
+    assert not is_permissive("Attribution-Non Commercial 3.0")  # unlisted spelling
+    assert not is_permissive("Art Libre")
+    assert not is_permissive("")
+
+
+def test_eval_fma_rejects_non_positive_distractors(tmp_path):
+    with pytest.raises(SystemExit):
+        cli.main(["eval-fma", "--data-dir", str(tmp_path), "--limit", "1", "--distractors", "0"])

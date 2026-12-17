@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+from collections import Counter
 import os
 import random
 import sys
@@ -23,6 +24,40 @@ class FmaTrack:
     track_id: int
     split: str
     path: Path
+    license: str = ""
+
+    @property
+    def permissive(self) -> bool:
+        """True when the track's licence string is on `PERMISSIVE_LICENSES`."""
+        return is_permissive(self.license)
+
+
+# Every licence string in FMA-small (63 distinct) that allows commercial use
+# and derivatives: CC BY, CC BY-SA (copyleft, but no NC/ND), CC0 and public
+# domain. This is an allow-list: a string not listed here, including a new
+# spelling of a listed licence, is treated as not permissive. Deliberately
+# left out: "Art Libre", "Sampling Plus" and blank licences. 1,374 tracks.
+PERMISSIVE_LICENSES = frozenset({
+    "Attribution",
+    "Attribution 2.0 France",
+    "Attribution 2.0 UK: England",
+    "Attribution 2.5 Canada",
+    "Attribution 2.5 Italy",
+    "Attribution 3.0 International",
+    "Attribution 3.0 United States",
+    "Attribution-Share Alike 3.0 Germany",
+    "Attribution-Share Alike 3.0 United States",
+    "Attribution-ShareAlike",
+    "Attribution-ShareAlike 3.0 International",
+    "CC0 1.0 Universal",
+    "Creative Commons Attribution",
+    "Public Domain",
+    "Public Domain Mark 1.0",
+})
+
+
+def is_permissive(license_text: str) -> bool:
+    return license_text.strip() in PERMISSIVE_LICENSES
 
 
 class FmaDataset:
@@ -36,8 +71,15 @@ class FmaDataset:
         min_duration_s: float = 5.0,
         cache_dir: str | Path | None = None,
         error_stream: TextIO | None = None,
+        permissive_only: bool = False,
     ):
+        """`permissive_only` keeps only tracks whose FMA licence is on
+        `PERMISSIVE_LICENSES` (CC BY, CC BY-SA, CC0, public domain).
+        `license_counts` records every licence seen in the subset, and whether
+        it was kept, so the filter can be audited."""
         self.root = Path(root).expanduser()
+        self.permissive_only = permissive_only
+        self.license_counts: Counter[tuple[str, bool]] = Counter()
         self.metadata_path = self.root / "fma_metadata" / "tracks.csv"
         self.audio_dir = self.root / "fma_small"
         self.sample_rate = sample_rate
@@ -86,9 +128,16 @@ class FmaDataset:
                     "FMA tracks.csv must have the original two-row header with "
                     "('set', 'split') and ('set', 'subset') columns"
                 ) from exc
+            license_column = (
+                columns.index(("track", "license")) if ("track", "license") in columns else None
+            )
+            if self.permissive_only and license_column is None:
+                raise ValueError(
+                    "permissive_only needs the ('track', 'license') column of the original tracks.csv"
+                )
 
             for row in reader:
-                if not row or len(row) <= max(split_column, subset_column):
+                if not row or len(row) <= max(split_column, subset_column, license_column or 0):
                     continue
                 split = row[split_column]
                 if row[subset_column] != "small" or split not in records:
@@ -98,9 +147,14 @@ class FmaDataset:
                 except ValueError:
                     continue
                 padded = f"{track_id:06d}"
-                records[split].append(
-                    FmaTrack(track_id, split, self.audio_dir / padded[:3] / f"{padded}.mp3")
+                track = FmaTrack(
+                    track_id, split, self.audio_dir / padded[:3] / f"{padded}.mp3",
+                    row[license_column] if license_column is not None else "",
                 )
+                self.license_counts[(track.license.strip(), track.permissive)] += 1
+                if self.permissive_only and not track.permissive:
+                    continue
+                records[split].append(track)
         return records
 
     def records(self, split: str) -> list[FmaTrack]:
@@ -154,14 +208,16 @@ class FmaDataset:
         return audio
 
     def iter_audio(
-        self, split: str, limit: int | None = None, *, seed: int | None = None
+        self, split: str | tuple[str, ...], limit: int | None = None, *, seed: int | None = None
     ) -> Iterator[tuple[str, Audio]]:
-        """Yield usable tracks, continuing past corrupt, missing, or short files."""
+        """Yield usable tracks, continuing past corrupt, missing, or short files.
+        `split` may name several splits, which are pooled before shuffling."""
         self.validate()
         if limit is not None and limit < 1:
             raise ValueError("limit must be greater than zero")
 
-        tracks = self.records(split).copy()
+        splits = (split,) if isinstance(split, str) else tuple(split)
+        tracks = [track for name in splits for track in self.records(name)]
         if seed is not None:
             random.Random(seed).shuffle(tracks)
         yielded = 0

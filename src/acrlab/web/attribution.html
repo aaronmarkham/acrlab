@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>acrlab: sample attribution</title>
+<style>
+/* Layout: one phone screen. Timeline on top, readout, then every control, then shares. No scrolling to reach a knob. */
+:root{--bg:#eef1f4;--surface:#fff;--ink:#16202b;--muted:#566473;--line:#d3dae2;--accent:#3346b8;--src-a:#b86a00;--src-b:#0b7885;--miss:#8b98a5;--bad:#b3261e;
+--body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0f141a;--surface:#182029;--ink:#e7edf3;--muted:#98a6b5;--line:#2b3744;--accent:#93a2ff;--src-a:#f2a93b;--src-b:#45c4d2;--miss:#6f7d8b;--bad:#ff8a80}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0f141a;--surface:#182029;--ink:#e7edf3;--muted:#98a6b5;--line:#2b3744;--accent:#93a2ff;--src-a:#f2a93b;--src-b:#45c4d2;--miss:#6f7d8b;--bad:#ff8a80}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 14px/1.35 var(--body)}
+main{max-width:560px;margin:0 auto;padding:10px 16px 16px;display:flex;flex-direction:column;gap:8px}
+.tc{font-family:var(--mono);font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible,canvas:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+a{color:var(--accent)}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+
+<style>
+header{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+h1{font-size:17px;font-weight:600;margin:0;line-height:1.2}
+#verdict{font-size:13px;color:var(--muted);text-align:right;white-space:nowrap}
+#verdict b{color:var(--ink);font-weight:600}
+</style>
+<header>
+  <h1>Sample attribution</h1>
+  <span id="verdict"></span>
+</header>
+
+<style>
+.transport{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+#play{width:40px;height:40px;border-radius:50%;border:0;background:var(--accent);color:var(--surface);font-size:15px;flex:none}
+#clock{font-size:13px}
+.legend{margin-left:auto;display:flex;gap:10px;font-size:12px;color:var(--muted)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
+canvas{display:block;width:100%;height:142px;touch-action:manipulation}
+</style>
+<section class="panel" aria-label="Timeline">
+  <div class="transport">
+    <button id="play" aria-label="Play the song">&#9654;</button>
+    <span class="tc" id="clock">0:00.0</span>
+    <span class="legend"><span><i style="background:var(--src-a)"></i>Hook &times;3</span><span><i style="background:var(--src-b)"></i>Passage</span></span>
+  </div>
+  <canvas id="timeline" tabindex="0" role="img" aria-label="Waveform of the song with two rows beneath it: samples added, and samples reported by the tool. Tap to move the playhead or pick a segment."></canvas>
+</section>
+
+<style>
+.readout{display:grid;grid-template-columns:36px 1fr 36px;align-items:center;gap:6px;min-height:58px}
+.readout>button{height:40px;border:1px solid var(--line);border-radius:8px;background:transparent;font-size:16px}
+#pick{min-width:0;font-size:13px;line-height:1.3}
+#pick b{font-weight:600}
+#pick .sub{color:var(--muted)}
+#pick .acts{display:flex;gap:6px;margin-top:4px}
+#pick .acts button{border:1px solid var(--line);background:transparent;border-radius:999px;padding:3px 10px;font-size:13px}
+#pick .acts button.on{border-color:var(--accent);color:var(--accent)}
+</style>
+<section class="panel readout" aria-label="Selected segment">
+  <button id="prev" aria-label="Previous segment">&#8249;</button>
+  <div id="pick"></div>
+  <button id="next" aria-label="Next segment">&#8250;</button>
+</section>
+
+<style>
+.knobs{display:grid;grid-template-columns:52px 1fr;gap:8px 10px;align-items:center}
+.knobs label,.knobs .lab{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.level{display:grid;grid-template-columns:1fr 62px;align-items:center;gap:10px}
+input[type=range]{width:100%;height:32px;margin:0;accent-color:var(--accent)}
+#levelval{font-size:13px;text-align:right}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{flex:none;border:1px solid var(--line);background:transparent;border-radius:999px;padding:5px 10px;font-size:13px;white-space:nowrap}
+.chips button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--surface)}
+.chips button:disabled{opacity:.4;cursor:default}
+</style>
+<section class="panel knobs" aria-label="Controls">
+  <label for="level">Level</label>
+  <div class="level"><input type="range" id="level" min="0" max="5" step="1" value="5"><span class="tc" id="levelval"></span></div>
+  <span class="lab">Edit</span>
+  <div class="chips" id="edits" role="group" aria-label="How the samples were edited"></div>
+  <span class="lab">Split</span>
+  <div class="chips" role="group" aria-label="Allocation rule">
+    <button id="rule-time" aria-pressed="true">By time</button>
+    <button id="rule-uses" aria-pressed="false">By uses</button>
+  </div>
+</section>
+
+<style>
+.shares{display:grid;grid-template-columns:58px 1fr;gap:5px 10px;align-items:center;font-size:12px;color:var(--muted)}
+.bar{display:flex;height:14px;border-radius:4px;overflow:hidden;background:var(--line)}
+.bar span{display:block;height:100%}
+#sharetext{grid-column:1/-1;font-size:13px;color:var(--ink);min-height:18px}
+#sharetext i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 0}
+#sharetext span{margin-right:12px;white-space:nowrap}
+</style>
+<section class="panel shares" aria-label="Share of the track">
+  <span>Reported</span><div class="bar" id="bar-got"></div>
+  <span>Actual</span><div class="bar" id="bar-true"></div>
+  <div id="sharetext"></div>
+</section>
+
+<style>
+details{font-size:13px;color:var(--muted);padding:0 2px}
+summary{cursor:pointer;padding:6px 0}
+details ul{margin:4px 0 8px;padding-left:18px}
+details li{margin:3px 0}
+</style>
+<details>
+  <summary>About this demo</summary>
+  <ul>
+    <li>Every setting is a real run of the attribution code on a track made for that setting. Nothing is computed in the page.</li>
+    <li>Level is how loud the added samples are against the song. Edit is what was done to the samples before mixing them in.</li>
+    <li>A sample counts as located when a reported segment covers at least half of it. Shorter matches still show on the timeline and still earn a share.</li>
+    <li>One hand-made track per setting, so treat a single result as an example. <code>acrlab attribute --benchmark</code> gives rates over many placements. Planted samples are easier than real ones.</li>
+    <li>Tap a block on the timeline, or use the arrows, to hear it in the song or in the source alone.</li>
+  </ul>
+  <ul id="credits"></ul>
+  <p class="tc" id="build"></p>
+</details>
+
+</main>
+<audio id="song" preload="auto"></audio>
+<audio id="source" preload="none"></audio>
+
+<script>
+const DATA = /*DATA*/;
+const HOOK = DATA.hook, LIFT = DATA.passage;
+const NICE = Object.fromEntries(Object.entries(DATA.sources).map(([ref, m]) => [ref, m.name]));
+const COLOR = {[HOOK]: "--src-a", [LIFT]: "--src-b"};
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const colorOf = ref => css(COLOR[ref] || "--miss");
+const tc = s => { const m = Math.floor(s / 60), r = s - 60 * m; return m + ":" + (r < 10 ? "0" : "") + r.toFixed(2); };
+const pct = v => (100 * v).toFixed(v > 0 && v < 0.0995 ? 1 : 0) + "%";
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+const song = $("song"), source = $("source"), canvas = $("timeline"), ctx = canvas.getContext("2d");
+let levelIdx = DATA.levels.length, edit = DATA.edits[0].id, rule = "time", sel = -1, stopAt = null, sourceStopAt = null, playing = null;
+const caseId = () => levelIdx === 0 ? "off" : edit + "_" + Math.abs(DATA.levels[levelIdx - 1]);
+const cur = () => DATA.cases[caseId()];
+
+/* Items the arrows step through: every reported segment, then every added sample that was not located. */
+function items() {
+  const c = cur();
+  return c.found.map(f => ({kind: "found", ...f}))
+    .concat(c.planted.filter(p => !p.found).map(p => ({kind: "missed", ...p})))
+    .sort((a, b) => a.start - b.start || (a.kind === "found" ? -1 : 1));
+}
+const touched = p => cur().found.some(f => f.ref === p.ref && Math.min(f.end, p.end) > Math.max(f.start, p.start));
+
+function renderVerdict() {
+  const c = cur();
+  $("verdict").innerHTML = c.nPlanted
+    ? `<b>${c.nLocated} of ${c.nPlanted}</b> located &middot; <b>${c.nFalse}</b> false`
+    : `no samples &middot; <b>${c.nFalse}</b> false`;
+}
+
+function renderPick() {
+  const list = items(), it = list[sel];
+  $("prev").disabled = $("next").disabled = !list.length;
+  if (!it) {
+    const c = cur();
+    $("pick").innerHTML = !c.nPlanted ? `<b>Nothing reported, which is correct.</b><div class="sub">This track has no samples in it.</div>`
+      : !c.found.length ? `<b>Nothing reported.</b><div class="sub">All ${c.nPlanted} samples went unnoticed. Use the arrows to hear them.</div>`
+      : `<b>${c.found.length} segment${c.found.length > 1 ? "s" : ""} reported.</b><div class="sub">Tap a block or use the arrows to hear one.</div>`;
+    return;
+  }
+  const name = `<i style="display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;background:${colorOf(it.ref)}"></i><b>${esc(NICE[it.ref])}</b>`;
+  const line = it.kind === "found"
+    ? `${name} <span class="tc">${tc(it.start)}&ndash;${tc(it.end)}</span> <span class="sub">from source <span class="tc">${tc(it.refStart)}</span>, ${it.hashes} points</span>`
+    : `${name} <span class="tc">${tc(it.start)}&ndash;${tc(it.end)}</span> <span class="sub">${touched(it) ? "added, only a fragment found" : "added, not found"}</span>`;
+  $("pick").innerHTML = line + `<div class="acts"><button data-act="song"${playing === "song" ? ' class="on"' : ""}>&#9654; In the song</button><button data-act="source"${playing === "source" ? ' class="on"' : ""}>&#9654; Source alone</button></div>`;
+}
+
+function renderKnobs() {
+  $("levelval").textContent = levelIdx === 0 ? "off" : (DATA.levels[levelIdx - 1] === 0 ? "0 dB" : "\u2212" + Math.abs(DATA.levels[levelIdx - 1]) + " dB");
+  $("level").setAttribute("aria-valuetext", levelIdx === 0 ? "no samples added" : DATA.levels[levelIdx - 1] + " decibels against the song");
+  $("edits").innerHTML = DATA.edits.map(e => `<button data-edit="${e.id}" aria-pressed="${e.id === edit}"${levelIdx === 0 ? " disabled" : ""}>${esc(e.label)}</button>`).join("");
+}
+
+function renderShares() {
+  const c = cur(), got = c.allocation[rule] || {}, refs = [HOOK, LIFT];
+  const bar = obj => refs.filter(r => obj[r]).map(r => `<span style="width:${100 * obj[r]}%;background:${colorOf(r)}"></span>`).join("");
+  let truth = c.trueTime;
+  if (rule === "uses") { const n = c.planted.length; truth = {}; c.planted.forEach(p => truth[p.ref] = (truth[p.ref] || 0) + 1 / n); }
+  $("bar-got").innerHTML = bar(got); $("bar-true").innerHTML = bar(truth);
+  const part = r => `<span><i style="background:${colorOf(r)}"></i>${esc(NICE[r])} <span class="tc">${pct(got[r] || 0)}</span> <span style="color:var(--muted)">of ${pct(truth[r] || 0)}</span></span>`;
+  $("sharetext").innerHTML = c.nPlanted ? refs.map(part).join("")
+    : `<span style="color:var(--muted)">Whole track unattributed, as it should be.</span>`;
+}
+
+/* ---- timeline ---- */
+const L = {waveTop: 4, waveH: 56, addY: 78, lane: 18, foundY: 112, axisY: 141};
+function draw() {
+  const c = cur(), dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== Math.round(W * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  const ink = css("--ink"), muted = css("--muted"), line = css("--line"), miss = css("--miss"), surf = css("--surface");
+  const x = t => 1 + (W - 2) * t / c.duration, it = items()[sel];
+  ctx.font = "10px " + css("--mono");
+  for (let t = 0; t <= c.duration + 0.01; t += 5) {
+    ctx.fillStyle = line; ctx.fillRect(Math.round(x(t)), L.waveTop, 1, L.axisY - 11 - L.waveTop);
+    ctx.fillStyle = muted; ctx.textAlign = t === 0 ? "left" : t >= c.duration ? "right" : "center"; ctx.fillText(t + "s", x(t), L.axisY);
+  }
+  const n = c.peaks.length, mid = L.waveTop + L.waveH / 2, bw = (W - 2) / n;
+  for (let i = 0; i < n; i++) {
+    const t = (i + 0.5) / n * c.duration, h = Math.max(1, c.peaks[i] * L.waveH / 2), hit = c.planted.find(p => t >= p.start && t <= p.end);
+    ctx.globalAlpha = hit ? 0.95 : 0.45; ctx.fillStyle = hit ? colorOf(hit.ref) : muted;
+    ctx.fillRect(1 + i * bw, mid - h, Math.max(1, bw - 0.5), 2 * h);
+  }
+  ctx.globalAlpha = 1; ctx.textAlign = "left"; ctx.font = "11px " + css("--body"); ctx.fillStyle = muted;
+  ctx.fillText("Added", 3, L.addY - 4); ctx.fillText("Reported", 3, L.foundY - 4);
+  ctx.fillStyle = line; ctx.fillRect(1, L.addY + L.lane / 2, W - 2, 1); ctx.fillRect(1, L.foundY + L.lane / 2, W - 2, 1);
+  const ring = (x0, y, w) => { ctx.lineWidth = 2; ctx.setLineDash([]); ctx.strokeStyle = ink; ctx.strokeRect(x0 - 2, y - 2, w + 4, L.lane + 4); };
+  c.planted.forEach(p => {
+    const x0 = x(p.start), w = Math.max(3, x(p.end) - x0), col = colorOf(p.ref);
+    if (p.found) { ctx.fillStyle = col; ctx.fillRect(x0, L.addY, w, L.lane); }
+    else { ctx.fillStyle = surf; ctx.fillRect(x0, L.addY, w, L.lane); ctx.setLineDash([4, 3]); ctx.lineWidth = 1.5; ctx.strokeStyle = touched(p) ? col : miss; ctx.strokeRect(x0 + .75, L.addY + .75, w - 1.5, L.lane - 1.5); ctx.setLineDash([]); }
+    if (it && it.kind === "missed" && it.start === p.start) ring(x0, L.addY, w);
+  });
+  c.found.forEach(f => {
+    const x0 = x(f.start), w = Math.max(3, x(f.end) - x0);
+    ctx.fillStyle = f.correct ? colorOf(f.ref) : css("--bad"); ctx.fillRect(x0, L.foundY, w, L.lane);
+    if (it && it.kind === "found" && it.start === f.start) ring(x0, L.foundY, w);
+  });
+  if (!c.found.length) { ctx.fillStyle = muted; ctx.textAlign = "right"; ctx.fillText("nothing reported", W - 3, L.foundY + 13); }
+  ctx.fillStyle = ink; ctx.fillRect(Math.round(x(Math.min(song.currentTime || 0, c.duration))), L.waveTop - 2, 1.5, L.foundY + L.lane + 4 - L.waveTop);
+}
+
+function tick() {
+  if (stopAt != null && song.currentTime >= stopAt) { song.pause(); stopAt = null; }
+  if (sourceStopAt != null && source.currentTime >= sourceStopAt) { source.pause(); sourceStopAt = null; }
+  if (playing && song.paused && source.paused && !loading) { playing = null; renderPick(); }
+  $("clock").textContent = tc(song.currentTime || 0).slice(0, -1);
+  $("play").innerHTML = song.paused ? "&#9654;" : "&#10073;&#10073;";
+  $("play").setAttribute("aria-label", song.paused ? "Play the song" : "Pause");
+  draw(); requestAnimationFrame(tick);
+}
+
+let loading = false;
+const quiet = p => { if (p && p.catch) p.catch(() => {}); };
+/* Changing a knob swaps the track but keeps the playhead, so two settings can be compared by ear. */
+let resume = null;
+function loadCase(keepPlaying) {
+  /* Dragging the slider swaps tracks faster than they load. Remember the playhead from before the first swap. */
+  if (!resume) resume = {at: song.currentTime || 0, was: keepPlaying && !song.paused};
+  source.pause(); sourceStopAt = null; stopAt = null; sel = -1; playing = null;
+  loading = true; song.src = cur().audio;
+  song.load();
+  renderVerdict(); renderKnobs(); renderPick(); renderShares();
+}
+song.addEventListener("loadedmetadata", () => {
+  if (!resume) return;
+  const r = resume; resume = null; loading = false;
+  song.currentTime = Math.min(r.at, cur().duration - 0.05);
+  if (r.was) quiet(song.play());
+});
+function playSong(from, to) { source.pause(); sourceStopAt = null; song.currentTime = Math.max(0, from); stopAt = to; quiet(song.play()); }
+function playSource(ref, from, to) {
+  const src = DATA.sources[ref].audio; song.pause(); stopAt = null;
+  const go = () => { source.currentTime = Math.max(0, from); sourceStopAt = to; quiet(source.play()); };
+  if (!source.src.endsWith(src)) { source.src = src; source.addEventListener("loadedmetadata", go, {once: true}); source.load(); } else go();
+}
+function pick(i) { sel = i; playing = null; const it = items()[sel]; if (it && song.paused) song.currentTime = it.start; renderPick(); }
+
+$("level").addEventListener("input", e => { levelIdx = +e.target.value; loadCase(true); });
+$("edits").addEventListener("click", e => { const b = e.target.closest("button[data-edit]"); if (b && !b.disabled) { edit = b.dataset.edit; loadCase(true); } });
+for (const r of ["time", "uses"]) $("rule-" + r).addEventListener("click", () => {
+  rule = r; $("rule-time").setAttribute("aria-pressed", r === "time"); $("rule-uses").setAttribute("aria-pressed", r === "uses"); renderShares();
+});
+$("play").addEventListener("click", () => {
+  if (!song.paused) { song.pause(); return; }
+  if (song.currentTime >= cur().duration - 0.1) song.currentTime = 0;
+  source.pause(); stopAt = null; quiet(song.play());
+});
+$("prev").addEventListener("click", () => { const n = items().length; if (n) pick(sel <= 0 ? n - 1 : sel - 1); });
+$("next").addEventListener("click", () => { const n = items().length; if (n) pick((sel + 1) % n); });
+$("pick").addEventListener("click", e => {
+  const b = e.target.closest("button[data-act]"), it = items()[sel]; if (!b || !it) return;
+  playing = b.dataset.act; renderPick();
+  if (playing === "song") playSong(it.start - 0.3, it.end + 0.3); else playSource(it.ref, it.refStart - 0.3, it.refEnd + 0.3);
+});
+canvas.addEventListener("click", e => {
+  const c = cur(), r = canvas.getBoundingClientRect(), t = (e.clientX - r.left - 1) / (r.width - 2) * c.duration, y = e.clientY - r.top;
+  const list = items(), lane = y >= L.foundY - 8 ? "found" : y >= L.addY - 8 ? "missed" : null;
+  let i = lane ? list.findIndex(it => it.kind === lane && t >= it.start - 0.4 && t <= it.end + 0.4) : -1;
+  if (i < 0 && lane) i = list.findIndex(it => t >= it.start - 0.4 && t <= it.end + 0.4);
+  if (i >= 0) { sel = i; playing = null; renderPick(); }
+  stopAt = null; song.currentTime = Math.max(0, Math.min(c.duration, t));
+});
+canvas.addEventListener("keydown", e => {
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { song.currentTime = Math.max(0, Math.min(cur().duration, song.currentTime + (e.key === "ArrowLeft" ? -1 : 1))); e.preventDefault(); }
+  if (e.key === " " || e.key === "Enter") { $("play").click(); e.preventDefault(); }
+});
+
+$("credits").innerHTML = Object.keys(DATA.sources).map(ref => { const m = DATA.sources[ref];
+  const name = m.page ? `<a href="${esc(m.page)}">${esc(m.title || m.name)}</a>` : esc(m.title || m.name);
+  return `<li>${ref === DATA.host ? "The song: " : "Sampled: "}${name}${m.license ? ". " + esc(m.license) : ""}.</li>`; }).join("");
+$("build").textContent = "acrlab " + DATA.version + ", landmark fingerprint, floor " + DATA.floor + " points, " + DATA.catalogSize + " catalog recordings";
+$("level").max = DATA.levels.length; $("level").value = DATA.levels.length;
+loadCase(false);
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

@@ -7,6 +7,7 @@ from acrlab.degrade import codec, codec_available, default_suite, identity, nois
 from acrlab.evaluate import (
     Row,
     evaluate_detector,
+    evaluate_fingerprinter,
     format_table,
     format_terminal_table,
     stage_scorer,
@@ -102,3 +103,28 @@ def test_terminal_table_omits_identification_column_for_detector():
 
     assert "Top-1 match" not in output
     assert "\033[32m● strong\033[0m" in output
+
+
+def test_evaluators_reject_empty_inputs_without_numpy_warnings():
+    audio = sine(440)
+    with pytest.raises(ValueError, match="positives are empty"):
+        evaluate_detector(lambda _audio: 0.0, [], [audio], {"clean": identity})
+    with pytest.raises(ValueError, match="negatives are empty"):
+        evaluate_detector(lambda _audio: 0.0, [audio], [], {"clean": identity})
+    with pytest.raises(ValueError, match="references are empty"):
+        evaluate_fingerprinter(FingerprintIndex(), {}, [audio], {"clean": identity})
+    with pytest.raises(ValueError, match="distractors are empty"):
+        evaluate_fingerprinter(FingerprintIndex(), {"track": audio}, [], {"clean": identity})
+
+
+def test_terminal_and_markdown_tables_render_unavailable_metrics():
+    row = Row("clean", float("nan"), float("nan"), 0, 0, top1=float("nan"))
+
+    terminal = format_terminal_table([row])
+    markdown = format_table([row])
+
+    assert "● unavailable" in terminal
+    assert "Summary: 0 strong · 0 degraded · 0 broken · 1 unavailable" in terminal
+    assert "Weakest transformation: unavailable" in terminal
+    assert "n/a" in terminal
+    assert "| clean | n/a | n/a | n/a |" in markdown

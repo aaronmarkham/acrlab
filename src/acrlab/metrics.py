@@ -6,6 +6,8 @@ import numpy as np
 
 def _finite(name: str, scores: np.ndarray) -> np.ndarray:
     scores = np.asarray(scores, float)
+    if scores.size == 0:
+        raise ValueError(f"{name} scores are empty; provide at least one scorable item")
     if np.isnan(scores).any():
         raise ValueError(
             f"{name} scores contain NaN (items the detector could not score); "

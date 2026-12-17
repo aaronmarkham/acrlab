@@ -55,9 +55,18 @@ from .versionid import (
 AUDIO_EXTS = {".wav", ".flac", ".ogg", ".mp3", ".opus", ".m4a", ".aac"}
 
 
-def _load_dir(path: str) -> dict[str, object]:
-    files = sorted(p for p in Path(path).rglob("*") if p.suffix.lower() in AUDIO_EXTS)
-    return {p.stem: load(p) for p in files}
+def _load_dir(path: str) -> dict[str, Audio]:
+    root = Path(path).expanduser()
+    if not root.is_dir():
+        raise ValueError(f"audio directory does not exist: {root}")
+    files = sorted(
+        item for item in root.rglob("*")
+        if item.is_file() and item.suffix.lower() in AUDIO_EXTS
+    )
+    if not files:
+        supported = ", ".join(sorted(AUDIO_EXTS))
+        raise ValueError(f"no supported audio files in {root} ({supported})")
+    return {audio_path.stem: load(audio_path) for audio_path in files}
 
 
 def _load_dataset(path: str | Path, tracks: int, seed: int) -> tuple[dict[str, Audio], list[Audio]]:
@@ -770,6 +779,8 @@ def main(argv: list[str] | None = None) -> None:
     except PlaybackUnavailable as exc:
         parser.exit(1, f"acrlab: error: {exc}\n")
     except MissingExtra as exc:
+        parser.error(str(exc))
+    except ValueError as exc:
         parser.error(str(exc))
 
 

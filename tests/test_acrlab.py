@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from acrlab import FingerprintIndex, Pipeline
 from acrlab.audio import crop
@@ -43,6 +44,13 @@ def test_metrics():
     assert eer(pos, neg) == 0.0
     assert recall_at_fpr(pos, neg, 0.01) == 1.0
     assert 0.4 <= eer(np.array([1.0, 2, 3, 4]), np.array([1.0, 2, 3, 4])) <= 0.6
+
+
+def test_metrics_reject_empty_scores():
+    with pytest.raises(ValueError, match="positive scores are empty"):
+        eer(np.array([]), np.array([1.0]))
+    with pytest.raises(ValueError, match="negative scores are empty"):
+        recall_at_fpr(np.array([1.0]), np.array([]))
 
 
 def test_pipeline_reports_stage_errors():

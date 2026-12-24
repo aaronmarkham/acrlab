@@ -7,6 +7,8 @@ name = "acrlab"
 version = "0.1.0"
 description = "Audio content recognition lab: fingerprinting, synthetic-audio detection adapters, and a robustness eval harness"
 requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+classifiers = ["License :: OSI Approved :: Apache Software License"]
 dependencies = ["numpy>=1.24", "scipy>=1.10", "soundfile>=0.12"]
 
 [project.optional-dependencies]

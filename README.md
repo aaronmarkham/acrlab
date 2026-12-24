@@ -529,3 +529,10 @@ time and memory on synthetic tracks.
    separated-vocal speaker scores.
 4. Run the version-ID baseline on Covers80, then wrap a trained model
    (Discogs-VINet) as a `VersionIndex` embedder and compare.
+
+## Licence
+
+acrlab's own code is licensed under the Apache License 2.0; see
+[`LICENSE`](LICENSE). Datasets, model weights and third-party code that acrlab
+downloads or wraps keep their own licences (for example the FMA allow-list
+above, and the vendored LAION model code noted in `src/acrlab/_laion_model.py`).
